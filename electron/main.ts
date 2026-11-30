@@ -26,7 +26,18 @@ const smokeOut = arg('smoke');
 const smokeFile = arg('smoke-file');
 const rendererReady = Promise.withResolvers<void>();
 const jobFinished = Promise.withResolvers<void>();
+let jobOutcome = 'not started';
 let runningJob: AbortController | null = null; // one job at a time keeps VRAM free for it
+
+// One app instance: two windows running jobs at once fight over VRAM (seen on 2026-12-01). A second launch
+// focuses the open window instead. Smoke tests run beside the user's app, so they get their own profile and lock.
+if (smokeOut) app.setPath('userData', path.join(app.getPath('temp'), `local-transcriber-smoke-${process.pid}`));
+if (!app.requestSingleInstanceLock()) app.exit(0);
+app.on('second-instance', () => {
+  const win = BrowserWindow.getAllWindows()[0];
+  if (win?.isMinimized()) win.restore();
+  win?.focus();
+});
 /** Local diagnostics only: job starts, rejections and outcomes, so failures shown in the UI can be traced later. */
 const appLog = (line: string) => {
   void mkdir(DATA, { recursive: true })
@@ -100,8 +111,14 @@ void app.whenReady().then(() => {
     runningJob = job;
     const emit = (e: JobEvent) => {
       if (!event.sender.isDestroyed()) event.sender.send('job:event', e);
-      if (e.type === 'error') appLog(`job failed: ${mediaPath}: ${e.reason}`);
-      if (e.type === 'done') appLog(`job done: ${mediaPath} -> ${e.result.jobDir}`);
+      if (e.type === 'error') {
+        jobOutcome = `failed: ${e.reason}`;
+        appLog(`job failed: ${mediaPath}: ${e.reason}`);
+      }
+      if (e.type === 'done') {
+        jobOutcome = 'done';
+        appLog(`job done: ${mediaPath} -> ${e.result.jobDir}`);
+      }
       if (e.type === 'done' || e.type === 'error') jobFinished.resolve();
     };
     transcribe(mediaPath, modelId, tools, emit, job.signal)
@@ -167,15 +184,17 @@ async function runSmokeTest(win: BrowserWindow, out: string): Promise<void> {
     timeout = failAfter(60 * 60_000, 'the transcription did not finish within 60 min');
     await win.webContents.executeJavaScript(`window.api.transcribe(${JSON.stringify(smokeFile)}, 'large-v3')`)
       .catch((err: unknown) => {
-        console.log(`smoke: job rejected: ${err instanceof Error ? err.message : String(err)}`);
+        jobOutcome = `rejected: ${err instanceof Error ? err.message : String(err)}`;
         jobFinished.resolve();
       });
     await jobFinished.promise;
     await new Promise((resolve) => setTimeout(resolve, 1000)); // let the result render
+    console.log(`smoke: job ${jobOutcome}`);
   }
   await mkdir(path.dirname(path.resolve(out)), { recursive: true });
   await writeFile(out, (await win.webContents.capturePage()).toPNG());
   clearTimeout(timeout);
-  console.log(`smoke: ok ${isolation} -> ${out}`);
-  app.exit(0);
+  const ok = !smokeFile || jobOutcome === 'done';
+  console.log(`smoke: ${ok ? 'ok' : 'FAILED'} ${isolation} -> ${out}`);
+  app.exit(ok ? 0 : 1);
 }
