@@ -116,6 +116,11 @@ export async function transcribe(file: string, model: ModelId, tools: Tools, emi
     emit({ type: 'stage', stage: 'loading' });
     // The "before" reading must exist before whisper.cpp allocates; nvidia-smi needs about a second to start.
     await Promise.race([firstSample.promise, new Promise((resolve) => setTimeout(resolve, 3000))]);
+    // A job that just ended can take a few seconds to release its VRAM, so re-check before refusing.
+    for (const until = Date.now() + 10_000; vramShortfall(model, vram) && Date.now() < until && !signal.aborted;) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    if (signal.aborted) throw new Error('Cancelled.');
     const shortfall = vramShortfall(model, vram);
     if (shortfall) throw new Error(shortfall);
     engineRunning = true;
