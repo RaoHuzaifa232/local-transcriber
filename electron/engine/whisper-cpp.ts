@@ -11,6 +11,12 @@ export const SETTINGS = {
   bestOf: 5,
   temperature: 0,
   temperatureInc: 0.2, // temperature fallback stays on: never pass -nf
+  // No previous-text context (-mc 0), approved by the user on 2026-12-01. With context, each 30 s window is
+  // conditioned on the text before it, and on a 116-minute call one sentence repeated for 16+ minutes:
+  // whisper.cpp's loop check (entropy of the last 32 tokens < 2.4) misses sentence-length loops. Without it,
+  // the same 116 minutes had no loop-like minute and decoded faster. Phase 3's vocabulary prompt must stay
+  // static per window (--carry-initial-prompt with -mc = prompt tokens + 1), never the rolling text.
+  maxContext: 0,
   // Silero VAD, gentler than whisper.cpp's defaults (0.5 / 250 / 100 / 30 / 0.1) so quiet speech is kept.
   // ponytail: first guess; the Phase 4 WER comparison decides the final values.
   vad: { threshold: 0.35, minSpeechMs: 100, minSilenceMs: 500, speechPadMs: 200, samplesOverlap: 0.1 },
@@ -26,6 +32,7 @@ export function buildArgs(req: EngineRequest, outBase: string): string[] {
     '-bo', String(SETTINGS.bestOf),
     '-tp', String(SETTINGS.temperature),
     '-tpi', String(SETTINGS.temperatureInc),
+    '-mc', String(SETTINGS.maxContext),
     '--vad',
     '-vm', req.vadModel,
     '-vt', String(v.threshold),

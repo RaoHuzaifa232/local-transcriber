@@ -25,6 +25,10 @@ describe('buildArgs', () => {
     expect(args).toEqual(expect.arrayContaining(['--vad', '-pp', '-ojf']));
   });
 
+  it('decodes each window without the previous text, so a repeated sentence cannot feed itself', () => {
+    expect(value('-mc')).toBe('0');
+  });
+
   it('never disables temperature fallback or the GPU', () => {
     expect(args).not.toContain('-nf');
     expect(args).not.toContain('-ng');
