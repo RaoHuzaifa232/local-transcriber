@@ -1,8 +1,8 @@
 // Runs a transcription outside the UI with the app's own engine code and prints what it measured.
 // Needs `npm run build` (compiles dist-electron) and `npm run setup`.
 //
-//   node scripts/bench.mjs <media file> [--model large-v3|large-v3-turbo] [--variant native|sm86] [--hide-gpu]
-//   node scripts/bench.mjs --cpu-check <job folder> [--seconds 60] [--variant native|sm86]
+//   node scripts/bench.mjs <media file> [--model large-v3|large-v3-turbo] [--hide-gpu]
+//   node scripts/bench.mjs --cpu-check <job folder> [--seconds 60] [--model large-v3|large-v3-turbo]
 //
 // --hide-gpu starts whisper.cpp with CUDA_VISIBLE_DEVICES=-1; the job must fail instead of using the CPU.
 // --cpu-check transcribes the first N seconds of a finished job's audio on the GPU and on the CPU (-ng) with
@@ -24,14 +24,13 @@ const { values: opt, positionals } = parseArgs({
   allowPositionals: true,
   options: {
     model: { type: 'string', default: 'large-v3' },
-    variant: { type: 'string', default: 'native' },
     'hide-gpu': { type: 'boolean', default: false },
     'cpu-check': { type: 'string' },
     seconds: { type: 'string', default: '60' },
   },
 });
 const vendor = path.join(ROOT, 'vendor');
-const whisperCli = path.join(vendor, 'whisper', opt.variant, 'whisper-cli.exe');
+const whisperCli = path.join(vendor, 'whisper', 'native', 'whisper-cli.exe');
 const ffmpeg = path.join(vendor, 'ffmpeg', 'ffmpeg.exe');
 
 if (opt['cpu-check']) {
@@ -75,7 +74,7 @@ if (opt['cpu-check']) {
     const r = await transcribe(file, opt.model, tools, emit, new AbortController().signal);
     const all = r.segments.flatMap((s) => s.words);
     console.log(JSON.stringify({
-      file, model: opt.model, variant: opt.variant, gpu: r.gpu,
+      file, model: opt.model, gpu: r.gpu,
       audioSec: +r.durationSec.toFixed(1), extractSec: +r.extractSec.toFixed(1), transcribeSec: +r.transcribeSec.toFixed(1),
       speedX: +(1 / r.realTimeFactor).toFixed(2),
       vramMiB: { baseline: r.vram.baselineMiB, peak: r.vram.peakMiB, added: r.vram.peakMiB - r.vram.baselineMiB, total: r.vram.totalMiB },

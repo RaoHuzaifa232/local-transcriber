@@ -11,14 +11,12 @@ const RENDERER_ROOT = path.join(__dirname, '..', '..', 'dist', 'local-transcribe
 // ponytail: development layout (repo vendor/ folder); the Phase 4 installer moves these into resources/.
 const VENDOR = path.join(__dirname, '..', '..', 'vendor');
 const DATA = path.join(process.env['LOCALAPPDATA'] ?? app.getPath('appData'), 'local-transcriber');
-// ponytail: LT_WHISPER_VARIANT picks the build to measure in Phase 1 (native or sm86); removed once one wins.
-const WHISPER_VARIANT = process.env['LT_WHISPER_VARIANT'] === 'sm86' ? 'sm86' : 'native';
 const tools: Tools = {
   ffmpeg: path.join(VENDOR, 'ffmpeg', 'ffmpeg.exe'),
   ffprobe: path.join(VENDOR, 'ffmpeg', 'ffprobe.exe'),
   modelsDir: path.join(DATA, 'models'),
   jobsDir: path.join(DATA, 'jobs'),
-  engine: new WhisperCppEngine(path.join(VENDOR, 'whisper', WHISPER_VARIANT, 'whisper-cli.exe')),
+  engine: new WhisperCppEngine(path.join(VENDOR, 'whisper', 'native', 'whisper-cli.exe')),
 };
 
 const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
@@ -106,7 +104,7 @@ void app.whenReady().then(() => {
       appLog(`job rejected: ${JSON.stringify(file)} ${String(model)}: ${(err as Error).message}`);
       throw err;
     }
-    appLog(`job started: ${mediaPath} (${modelId}, whisper.cpp ${WHISPER_VARIANT})`);
+    appLog(`job started: ${mediaPath} (${modelId})`);
     const job = new AbortController();
     runningJob = job;
     const emit = (e: JobEvent) => {

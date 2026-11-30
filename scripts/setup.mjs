@@ -27,10 +27,11 @@ export const WHISPER = {
   repo: 'https://github.com/ggml-org/whisper.cpp',
   tag: 'v1.9.6',
   commit: '96ec4d9823e9d0211944172da35f9f29134af990',
-  // Both commands come from the whisper.cpp README. Without an architecture, ggml compiles for the GPU it
-  // finds (sm_120a on the RTX 5060). The README's RTX 5000 line uses 86, which the driver JIT-compiles.
-  // Phase 1 measures both; the loser is dropped.
-  variants: { native: [], sm86: ['-DCMAKE_CUDA_ARCHITECTURES=86'] },
+  // The README's general command: with no architecture flag, ggml compiles for the GPU it finds (sm_120a on the
+  // RTX 5060). Phase 1 also built the README's RTX 5000 line (-DCMAKE_CUDA_ARCHITECTURES=86) and measured both on
+  // a 116-minute file: native 352.7 s vs 360.6 s, no 30 s first-run JIT, 38 MB vs 57 MB ggml-cuda.dll, and GPU
+  // text identical to the CPU's for both. Native was kept; the folder name matches the user's NVIDIA profile.
+  variants: { native: [] },
   cudaDlls: ['cudart64_13.dll', 'cublas64_13.dll', 'cublasLt64_13.dll'],
 };
 
