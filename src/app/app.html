@@ -1,10 +1,142 @@
-<div class="flex min-h-screen flex-col bg-white text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
-  <header class="border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
+<div class="flex h-screen flex-col bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+  <header class="flex items-center justify-between gap-4 border-b border-zinc-200 px-6 py-3 dark:border-zinc-800">
     <h1 class="text-lg font-semibold tracking-tight">Local Transcriber</h1>
+    <div class="flex items-center gap-1 rounded-lg bg-zinc-200/70 p-1 text-sm dark:bg-zinc-800" role="radiogroup" aria-label="Model">
+      @for (m of models; track m.id) {
+        <button type="button" role="radio" [attr.aria-checked]="model() === m.id" [disabled]="running()"
+          (click)="model.set(m.id)"
+          class="rounded-md px-3 py-1 transition-colors disabled:opacity-50"
+          [class]="model() === m.id ? 'bg-white font-medium shadow-sm dark:bg-zinc-700' : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'">
+          {{ m.label }} <span class="font-mono text-xs opacity-60">{{ m.id }}</span>
+        </button>
+      }
+    </div>
   </header>
-  <main class="grid flex-1 place-items-center p-6">
-    <p class="text-sm text-zinc-500 dark:text-zinc-400">Skeleton ready. Transcription is added in Phase 1.</p>
-  </main>
+
+  <div class="flex min-h-0 flex-1">
+    <main class="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-6">
+      @if (error(); as err) {
+        <div role="alert" class="rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-900 dark:border-red-900 dark:bg-red-950/60 dark:text-red-100">
+          <p class="font-semibold">Transcription failed</p>
+          <p class="mt-1 whitespace-pre-wrap break-words">{{ err }}</p>
+        </div>
+      }
+
+      <section aria-label="File" class="rounded-xl border-2 border-dashed border-zinc-300 p-6 text-center dark:border-zinc-700">
+        @if (file(); as f) {
+          <p class="font-medium break-all">{{ fileName(f) }}</p>
+          <p class="mt-1 text-xs break-all text-zinc-500">{{ f }}</p>
+        } @else {
+          <p class="font-medium">Drop a video or audio file here</p>
+          <p class="mt-1 text-xs text-zinc-500">MP4, MKV, MOV, MP3, WAV, M4A and other common formats</p>
+        }
+        <div class="mt-4 flex justify-center gap-2">
+          <button type="button" (click)="choose()" [disabled]="running()"
+            class="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800">
+            Choose file…
+          </button>
+          @if (running()) {
+            <button type="button" (click)="cancel()"
+              class="rounded-lg bg-zinc-800 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700 dark:bg-zinc-200 dark:text-zinc-900 dark:hover:bg-zinc-300">
+              Cancel
+            </button>
+          } @else {
+            <button type="button" (click)="start()" [disabled]="!file()"
+              class="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-50">
+              Transcribe
+            </button>
+          }
+        </div>
+      </section>
+
+      @if (running()) {
+        <section aria-live="polite" class="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+          <div class="flex justify-between text-sm">
+            <span class="font-medium">{{ stageLabel() }}</span>
+            <span class="tabular-nums text-zinc-500">{{ round(percent()) }}%</span>
+          </div>
+          <div class="mt-2 h-2 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+            <div class="h-2 rounded-full bg-emerald-500 transition-[width]" [style.width.%]="percent()"></div>
+          </div>
+        </section>
+      }
+
+      @let segments = result()?.segments ?? live();
+      @if (segments.length) {
+        <section aria-label="Transcript" class="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+          <h2 class="mb-3 text-sm font-semibold">Transcript @if (!result()) { <span class="font-normal text-zinc-500">(live)</span> }</h2>
+          <ol class="space-y-2 leading-relaxed">
+            @for (s of segments; track $index) {
+              <li class="flex gap-3">
+                <span class="w-14 shrink-0 pt-0.5 font-mono text-xs text-zinc-500">{{ time(s.start) }}</span>
+                <span>{{ s.text }}</span>
+              </li>
+            }
+          </ol>
+        </section>
+      }
+    </main>
+
+    <aside class="w-80 shrink-0 space-y-6 overflow-y-auto border-l border-zinc-200 p-6 text-sm dark:border-zinc-800">
+      <section>
+        <h2 class="text-xs font-semibold tracking-wide text-zinc-500 uppercase">GPU</h2>
+        @if (gpu(); as g) {
+          <p class="mt-2 font-medium">{{ g.name }}</p>
+          <p class="text-zinc-500">{{ g.backend }} · compute capability {{ g.computeCapability }}</p>
+        } @else {
+          <p class="mt-2 text-zinc-500">Shown once whisper.cpp reports the device</p>
+        }
+      </section>
+
+      <section>
+        <h2 class="text-xs font-semibold tracking-wide text-zinc-500 uppercase">Video memory</h2>
+        @if (vram(); as v) {
+          <div class="mt-2 h-2 overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+            <div class="h-2 rounded-full bg-sky-500" [style.width.%]="v.totalMiB ? (v.usedMiB / v.totalMiB) * 100 : 0"></div>
+          </div>
+          <dl class="mt-2 grid grid-cols-[1fr_auto] gap-y-1 tabular-nums">
+            <dt class="text-zinc-500">In use (whole GPU)</dt><dd>{{ gb(v.usedMiB) }} / {{ gb(v.totalMiB) }} GB</dd>
+            <dt class="text-zinc-500">Before this job</dt><dd>{{ gb(v.baselineMiB) }} GB</dd>
+            <dt class="text-zinc-500">Peak during job</dt><dd>{{ v.peakMiB ? gb(v.peakMiB) + ' GB' : '–' }}</dd>
+          </dl>
+          @if (running() && v.totalMiB && v.usedMiB >= v.totalMiB - 256) {
+            <p class="mt-2 rounded-md bg-amber-100 px-2 py-1 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+              GPU memory is full. The NVIDIA driver may be using slower system memory.
+            </p>
+          }
+        } @else {
+          <p class="mt-2 text-zinc-500">Shown while a job runs</p>
+        }
+      </section>
+
+      <section>
+        <h2 class="text-xs font-semibold tracking-wide text-zinc-500 uppercase">Model</h2>
+        <p class="mt-2 font-mono">{{ model() }}</p>
+      </section>
+
+      @if (result(); as r) {
+        <section>
+          <h2 class="text-xs font-semibold tracking-wide text-zinc-500 uppercase">Measured</h2>
+          <dl class="mt-2 grid grid-cols-[1fr_auto] gap-y-1 tabular-nums">
+            <dt class="text-zinc-500">Audio length</dt><dd>{{ time(r.durationSec) }}</dd>
+            <dt class="text-zinc-500">Audio extraction</dt><dd>{{ r.extractSec.toFixed(1) }} s</dd>
+            <dt class="text-zinc-500">Transcription</dt><dd>{{ r.transcribeSec.toFixed(1) }} s</dd>
+            <dt class="text-zinc-500">Speed</dt><dd>{{ r.realTimeFactor ? (1 / r.realTimeFactor).toFixed(1) + '× real time' : '–' }}</dd>
+            <dt class="text-zinc-500">GPU memory added</dt><dd>{{ gb(r.vram.peakMiB - r.vram.baselineMiB) }} GB</dd>
+            <dt class="text-zinc-500">whisper.cpp buffers</dt><dd>{{ gb(r.engineBuffersMiB) }} GB</dd>
+          </dl>
+          @if (r.vramSpillMiB > 0) {
+            <p role="alert" class="mt-2 rounded-md bg-amber-100 p-2 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+              At least {{ gb(r.vramSpillMiB) }} GB did not fit in video memory, so the NVIDIA driver kept it in system memory,
+              which slows transcription. Close other GPU-heavy apps or use Fast, then retry.
+            </p>
+          }
+          <p class="mt-2 text-xs break-all text-zinc-500">Logs: {{ r.jobDir }}</p>
+        </section>
+      }
+    </aside>
+  </div>
+
   <footer class="border-t border-zinc-200 px-6 py-2 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
     @if (info(); as i) {
       v{{ i.version }} · Electron {{ i.electron }} · Chromium {{ i.chrome }} · Node {{ i.node }}
