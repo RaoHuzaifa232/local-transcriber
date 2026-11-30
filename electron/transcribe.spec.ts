@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { estimateSpillMiB, isAsciiPath, validateMediaPath, validateModel } from './transcribe';
+import { estimateSpillMiB, isAsciiPath, validateMediaPath, validateModel, vramShortfall } from './transcribe';
 
 let dir: string;
 let media: string;
@@ -33,6 +33,29 @@ describe('validateModel', () => {
     expect(validateModel('large-v3')).toBe('large-v3');
     expect(validateModel('large-v3-turbo')).toBe('large-v3-turbo');
     expect(() => validateModel('tiny')).toThrow();
+  });
+});
+
+describe('vramShortfall', () => {
+  const vram = (baselineMiB: number, totalMiB = 8151) => ({ usedMiB: baselineMiB, totalMiB, baselineMiB, peakMiB: 0 });
+
+  it('lets large-v3 start on a normal desktop (measured: 1445 MiB already in use)', () => {
+    expect(vramShortfall('large-v3', vram(1445))).toBeNull();
+  });
+
+  it('refuses large-v3 when other programs hold most of the VRAM (measured: 6443 MiB in use), and suggests Fast', () => {
+    const reason = vramShortfall('large-v3', vram(6443));
+    expect(reason).toMatch(/needs about 4\.3 GB, but only 1\.7 of 8\.0 GB is free because other programs are using 6\.3 GB/);
+    expect(reason).toContain('or choose Fast');
+  });
+
+  it('lets turbo start where large-v3 cannot, and does not suggest Fast to a Fast job', () => {
+    expect(vramShortfall('large-v3-turbo', vram(5500))).toBeNull();
+    expect(vramShortfall('large-v3-turbo', vram(6443))).not.toContain('or choose Fast');
+  });
+
+  it('does not block when nvidia-smi gave no reading', () => {
+    expect(vramShortfall('large-v3', vram(0, 0))).toBeNull();
   });
 });
 

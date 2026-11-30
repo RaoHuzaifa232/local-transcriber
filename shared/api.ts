@@ -44,7 +44,7 @@ export interface TranscriptResult {
   vram: VramReading;
   /** GPU memory whisper.cpp reported allocating (weights, KV cache, compute buffers). */
   engineBuffersMiB: number;
-  /** At least this much did not fit in VRAM and was placed in slower system memory by the driver. */
+  /** At least this much GPU memory had to be moved into slower system memory by Windows during the job. */
   vramSpillMiB: number;
   extractSec: number;
   transcribeSec: number;

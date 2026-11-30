@@ -101,7 +101,7 @@
           </dl>
           @if (running() && v.totalMiB && v.usedMiB >= v.totalMiB - 256) {
             <p class="mt-2 rounded-md bg-amber-100 px-2 py-1 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-200">
-              GPU memory is full. The NVIDIA driver may be using slower system memory.
+              GPU memory is full. Windows may be moving GPU memory into slower system memory.
             </p>
           }
         } @else {
@@ -127,8 +127,8 @@
           </dl>
           @if (r.vramSpillMiB > 0) {
             <p role="alert" class="mt-2 rounded-md bg-amber-100 p-2 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-200">
-              At least {{ gb(r.vramSpillMiB) }} GB did not fit in video memory, so the NVIDIA driver kept it in system memory,
-              which slows transcription. Close other GPU-heavy apps or use Fast, then retry.
+              GPU memory ran short during this job (other programs grew while it ran), so Windows moved at least
+              {{ gb(r.vramSpillMiB) }} GB into system memory, which slows transcription. Close GPU-heavy programs before the next job.
             </p>
           }
           <p class="mt-2 text-xs break-all text-zinc-500">Logs: {{ r.jobDir }}</p>

@@ -44,9 +44,31 @@ export function isAsciiPath(p: string): boolean {
 }
 
 /**
- * With NVIDIA's default "Sysmem Fallback" policy, allocations that do not fit in VRAM silently go to system RAM
- * (slow) instead of failing. Memory in use before the job plus what whisper.cpp allocated, minus total VRAM,
- * is a lower bound on what spilled (it ignores CUDA's own context memory).
+ * VRAM a job adds on the RTX 5060, measured with beam size 5 (large-v3: 4.0-4.2 GB, turbo: 2.0 GB), plus headroom.
+ * ponytail: measured on short clips; Phase 1's long-video run confirms or raises these.
+ */
+export const VRAM_NEEDED_MIB: Record<ModelId, number> = { 'large-v3': 4400, 'large-v3-turbo': 2200 };
+
+const gb = (mib: number) => (mib / 1024).toFixed(1);
+
+/**
+ * Windows does not fail a GPU allocation when several programs together need more VRAM than exists: it moves
+ * memory to system RAM and the job slows down (measured: 3-5 s became 6-16 s). The NVIDIA "Sysmem Fallback"
+ * setting did not change that, so the job checks free VRAM itself and refuses to start instead.
+ */
+export function vramShortfall(model: ModelId, vram: VramReading): string | null {
+  if (!vram.totalMiB) return null; // no nvidia-smi reading; whisper.cpp's own GPU errors still apply
+  const free = vram.totalMiB - vram.baselineMiB;
+  const needed = VRAM_NEEDED_MIB[model];
+  if (free >= needed) return null;
+  return `Not enough free GPU memory: ${model} needs about ${gb(needed)} GB, but only ${gb(free)} of ${gb(vram.totalMiB)} GB is free `
+    + `because other programs are using ${gb(vram.baselineMiB)} GB. Close GPU-heavy programs (browsers, games, video apps)`
+    + `${model === 'large-v3' ? ' or choose Fast' : ''}, then retry.`;
+}
+
+/**
+ * Memory in use before the job plus what whisper.cpp allocated, minus total VRAM: a lower bound on how much
+ * GPU memory Windows had to move into system RAM during the job (it ignores CUDA's own context memory).
  */
 export function estimateSpillMiB(vram: VramReading, engineBuffersMiB: number): number {
   if (!vram.totalMiB || !vram.baselineMiB) return 0;
@@ -94,6 +116,8 @@ export async function transcribe(file: string, model: ModelId, tools: Tools, emi
     emit({ type: 'stage', stage: 'loading' });
     // The "before" reading must exist before whisper.cpp allocates; nvidia-smi needs about a second to start.
     await Promise.race([firstSample.promise, new Promise((resolve) => setTimeout(resolve, 3000))]);
+    const shortfall = vramShortfall(model, vram);
+    if (shortfall) throw new Error(shortfall);
     engineRunning = true;
     const t1 = performance.now();
     const r = await tools.engine.transcribe({ audioWav: wav, model: modelPath, vadModel: vadPath, workDir: jobDir, language: 'en' }, {
