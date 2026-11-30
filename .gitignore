@@ -1,0 +1,105 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+dist-electron/
+out/
+out-tsc/
+release/
+tmp/
+.angular/
+coverage/
+__screenshots__/
+*.tsbuildinfo
+
+# Installers, archives and packaged apps
+*.exe
+*.msi
+*.msix
+*.appx
+*.nupkg
+*.blockmap
+*.zip
+*.7z
+
+# Downloaded or compiled binaries (scripts/setup.mjs fetches and builds these)
+vendor/
+*.dll
+*.lib
+*.exp
+*.pdb
+*.obj
+*.o
+*.a
+*.so
+*.dylib
+
+# Models
+models/
+*.bin
+*.gguf
+*.onnx
+*.pt
+
+# Audio and video (never commit media)
+*.wav
+*.mp3
+*.m4a
+*.aac
+*.flac
+*.ogg
+*.oga
+*.opus
+*.wma
+*.aif
+*.aiff
+*.amr
+*.mp4
+*.m4v
+*.mkv
+*.mov
+*.avi
+*.wmv
+*.webm
+*.flv
+*.mpg
+*.mpeg
+*.m2ts
+*.3gp
+
+# Transcripts, exports and app data
+transcripts/
+exports/
+samples/
+app-data/
+*.srt
+*.vtt
+*.docx
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+secrets/
+
+# Local tool settings
+.claude/settings.local.json
+
+# OS and editor files
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.idea/
