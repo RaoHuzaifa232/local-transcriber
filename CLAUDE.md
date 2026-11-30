@@ -77,6 +77,28 @@ Electron main: validates every IPC call
 - Noise reduction is optional and off by default.
 - Change defaults only after comparing settings with the WER harness.
 
+## Layout
+
+| Path | Contents |
+|---|---|
+| `src/` | Angular UI (standalone components, signals, zoneless, Tailwind) |
+| `electron/` | Main process and preload, compiled by `tsc -p electron` to `dist-electron/` (CommonJS) |
+| `shared/api.ts` | The `window.api` contract. The UI reaches the main process only through it. |
+| `scripts/setup.mjs` | Fetches pinned native tools into `vendor/` with SHA-256 checks |
+| `vendor/`, `dist/`, `dist-electron/`, `tmp/` | Generated, gitignored |
+
+Conventions:
+- Pure logic goes in files that don't import `electron`, so Vitest can test it (example: `electron/security.ts`).
+- Every IPC handler first checks that the sender is `app://local`.
+- npm 11 blocks dependency install scripts by default, and none are approved. Electron 45 downloads its binary on first run instead.
+
 ## Commands
 
-None yet. They are added here as they become real.
+| Command | What it does |
+|---|---|
+| `npm install` | Install the pinned packages |
+| `npm run setup` | Fetch pinned FFmpeg into `vendor/` with a SHA-256 check (the whisper.cpp build is added in Phase 1) |
+| `npm start` | Development build of the UI and main process, then launch Electron |
+| `npm run build` | Production build: `dist/` (UI) and `dist-electron/` (main and preload) |
+| `npm test` | `ng test` (Vitest, jsdom), then Vitest for `electron/` and `scripts/` |
+| `npm run smoke` | Production build, launch, check renderer isolation and the preload API, screenshot to `tmp/smoke.png` |
