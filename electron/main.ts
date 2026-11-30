@@ -1,13 +1,29 @@
-import { app, BrowserWindow, ipcMain, net, protocol, session, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, session, type IpcMainInvokeEvent } from 'electron';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { AppInfo } from '../shared/api';
+import type { AppInfo, JobEvent } from '../shared/api';
+import { WhisperCppEngine } from './engine/whisper-cpp';
 import { APP_ORIGIN, isTrustedUrl, resolveAppFile } from './security';
+import { MEDIA_EXTENSIONS, transcribe, validateMediaPath, validateModel, type Tools } from './transcribe';
 
 const RENDERER_ROOT = path.join(__dirname, '..', '..', 'dist', 'local-transcriber', 'browser');
+// ponytail: development layout (repo vendor/ folder); the Phase 4 installer moves these into resources/.
+const VENDOR = path.join(__dirname, '..', '..', 'vendor');
+const DATA = path.join(process.env['LOCALAPPDATA'] ?? app.getPath('appData'), 'local-transcriber');
+// ponytail: LT_WHISPER_VARIANT picks the build to measure in Phase 1 (native or sm86); removed once one wins.
+const WHISPER_VARIANT = process.env['LT_WHISPER_VARIANT'] === 'sm86' ? 'sm86' : 'native';
+const tools: Tools = {
+  ffmpeg: path.join(VENDOR, 'ffmpeg', 'ffmpeg.exe'),
+  ffprobe: path.join(VENDOR, 'ffmpeg', 'ffprobe.exe'),
+  modelsDir: path.join(DATA, 'models'),
+  jobsDir: path.join(DATA, 'jobs'),
+  engine: new WhisperCppEngine(path.join(VENDOR, 'whisper', WHISPER_VARIANT, 'whisper-cli.exe')),
+};
+
 const smokeOut = process.argv.find((a) => a.startsWith('--smoke='))?.slice('--smoke='.length);
 const rendererReady = Promise.withResolvers<void>();
+let runningJob: AbortController | null = null; // one job at a time keeps VRAM free for it
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -23,6 +39,7 @@ app.on('web-contents-created', (_event, contents) => {
 });
 
 app.on('window-all-closed', () => app.quit());
+app.on('will-quit', () => runningJob?.abort()); // never leave whisper.cpp running on the GPU
 
 void app.whenReady().then(() => {
   protocol.handle('app', (request) => {
@@ -47,6 +64,35 @@ void app.whenReady().then(() => {
       chrome: process.versions.chrome,
       node: process.versions.node,
     };
+  });
+
+  ipcMain.handle('file:choose', async (event) => {
+    assertTrustedSender(event);
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const options = { properties: ['openFile' as const], filters: [{ name: 'Audio and video', extensions: MEDIA_EXTENSIONS }] };
+    const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    return picked.canceled ? null : (picked.filePaths[0] ?? null);
+  });
+
+  ipcMain.handle('job:start', (event, file: unknown, model: unknown) => {
+    assertTrustedSender(event);
+    const mediaPath = validateMediaPath(file);
+    const modelId = validateModel(model);
+    if (runningJob) throw new Error('A transcription is already running.');
+    const job = new AbortController();
+    runningJob = job;
+    const emit = (e: JobEvent) => {
+      if (!event.sender.isDestroyed()) event.sender.send('job:event', e);
+    };
+    transcribe(mediaPath, modelId, tools, emit, job.signal)
+      .then((result) => emit({ type: 'done', result }))
+      .catch((err: unknown) => emit({ type: 'error', reason: err instanceof Error ? err.message : String(err) }))
+      .finally(() => (runningJob = null));
+  });
+
+  ipcMain.handle('job:cancel', (event) => {
+    assertTrustedSender(event);
+    runningJob?.abort();
   });
 
   const win = createWindow();

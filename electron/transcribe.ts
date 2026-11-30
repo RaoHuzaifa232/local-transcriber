@@ -1,0 +1,121 @@
+import { createWriteStream, existsSync, statSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import type { JobEvent, ModelId, TranscriptResult, VramReading } from '../shared/api';
+import type { TranscriptionEngine } from './engine/engine';
+import { extractAudio, probe } from './ffmpeg';
+import { watchGpu } from './gpu';
+
+export const MODEL_FILES: Record<ModelId, string> = {
+  'large-v3': 'ggml-large-v3.bin',
+  'large-v3-turbo': 'ggml-large-v3-turbo.bin',
+};
+export const VAD_MODEL_FILE = 'ggml-silero-v6.2.0.bin';
+export const MEDIA_EXTENSIONS = [
+  'mp4', 'mkv', 'mov', 'avi', 'wmv', 'webm', 'm4v', 'mpg', 'mpeg', 'flv', '3gp', 'ts',
+  'mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'oga', 'opus', 'wma', 'aif', 'aiff', 'amr',
+];
+
+export interface Tools {
+  ffmpeg: string;
+  ffprobe: string;
+  modelsDir: string;
+  jobsDir: string;
+  engine: TranscriptionEngine;
+}
+
+/** Checks untrusted input from the UI: an existing media file, by absolute path. */
+export function validateMediaPath(value: unknown): string {
+  if (typeof value !== 'string' || !path.isAbsolute(value)) throw new Error('Expected an absolute file path.');
+  const ext = path.extname(value).slice(1).toLowerCase();
+  if (!MEDIA_EXTENSIONS.includes(ext)) throw new Error(`Unsupported file type ".${ext}". Supported: ${MEDIA_EXTENSIONS.join(', ')}.`);
+  if (!existsSync(value) || !statSync(value).isFile()) throw new Error(`File not found: ${value}`);
+  return value;
+}
+
+export function validateModel(value: unknown): ModelId {
+  if (value === 'large-v3' || value === 'large-v3-turbo') return value;
+  throw new Error(`Unknown model: ${String(value)}`);
+}
+
+/** whisper-cli opens files through the Windows ANSI code page, so the paths it sees must be plain ASCII. */
+export function isAsciiPath(p: string): boolean {
+  return /^[\x20-\x7e]+$/.test(p);
+}
+
+/**
+ * With NVIDIA's default "Sysmem Fallback" policy, allocations that do not fit in VRAM silently go to system RAM
+ * (slow) instead of failing. Memory in use before the job plus what whisper.cpp allocated, minus total VRAM,
+ * is a lower bound on what spilled (it ignores CUDA's own context memory).
+ */
+export function estimateSpillMiB(vram: VramReading, engineBuffersMiB: number): number {
+  if (!vram.totalMiB || !vram.baselineMiB) return 0;
+  return Math.max(0, Math.round(vram.baselineMiB + engineBuffersMiB - vram.totalMiB));
+}
+
+/** Runs one file end to end: probe, extract 16 kHz audio, transcribe on the GPU. */
+export async function transcribe(file: string, model: ModelId, tools: Tools, emit: (event: JobEvent) => void,
+  signal: AbortSignal): Promise<TranscriptResult> {
+  const modelPath = path.join(tools.modelsDir, MODEL_FILES[model]);
+  const vadPath = path.join(tools.modelsDir, VAD_MODEL_FILE);
+  for (const f of [modelPath, vadPath]) {
+    if (!existsSync(f)) throw new Error(`Model file missing: ${f}. Run "npm run setup -- models".`);
+  }
+  const jobDir = path.join(tools.jobsDir, new Date().toISOString().replace(/[:.]/g, '-'));
+  for (const p of [jobDir, modelPath]) {
+    if (!isAsciiPath(p)) throw new Error(`whisper.cpp needs a plain-ASCII path, but got: ${p}`);
+  }
+  await mkdir(jobDir, { recursive: true });
+
+  emit({ type: 'stage', stage: 'probing' });
+  const media = await probe(tools.ffprobe, file, signal);
+  if (media.audioStreams === 0) throw new Error('This file has no audio track.');
+
+  const vram: VramReading = { usedMiB: 0, totalMiB: 0, baselineMiB: 0, peakMiB: 0 };
+  let engineRunning = false;
+  const firstSample = Promise.withResolvers<void>();
+  const stopGpu = watchGpu((s) => {
+    vram.usedMiB = s.usedMiB;
+    vram.totalMiB = s.totalMiB;
+    if (engineRunning) vram.peakMiB = Math.max(vram.peakMiB, s.usedMiB);
+    else vram.baselineMiB = s.usedMiB;
+    firstSample.resolve();
+    emit({ type: 'vram', vram: { ...vram } });
+  });
+  const log = createWriteStream(path.join(jobDir, 'whisper.log'));
+  try {
+    emit({ type: 'stage', stage: 'extracting' });
+    const t0 = performance.now();
+    const wav = path.join(jobDir, 'audio.wav');
+    await extractAudio(tools.ffmpeg, file, wav, media.durationSec,
+      (percent) => emit({ type: 'progress', stage: 'extracting', percent }), signal);
+    const extractSec = (performance.now() - t0) / 1000;
+
+    emit({ type: 'stage', stage: 'loading' });
+    // The "before" reading must exist before whisper.cpp allocates; nvidia-smi needs about a second to start.
+    await Promise.race([firstSample.promise, new Promise((resolve) => setTimeout(resolve, 3000))]);
+    engineRunning = true;
+    const t1 = performance.now();
+    const r = await tools.engine.transcribe({ audioWav: wav, model: modelPath, vadModel: vadPath, workDir: jobDir, language: 'en' }, {
+      onProgress: (percent) => emit({ type: 'progress', stage: 'transcribing', percent }),
+      onGpu: (gpu) => {
+        emit({ type: 'gpu', gpu });
+        emit({ type: 'stage', stage: 'transcribing' });
+      },
+      onSegment: (segment) => emit({ type: 'segment', ...segment }),
+      onLog: (line) => log.write(`${line}\n`),
+    }, signal);
+    const transcribeSec = (performance.now() - t1) / 1000;
+
+    const result: TranscriptResult = {
+      file, model, durationSec: media.durationSec, segments: r.segments, gpu: r.gpu, vram: { ...vram },
+      engineBuffersMiB: r.buffersMiB, vramSpillMiB: estimateSpillMiB(vram, r.buffersMiB), extractSec, transcribeSec,
+      realTimeFactor: media.durationSec > 0 ? transcribeSec / media.durationSec : 0, jobDir,
+    };
+    await writeFile(path.join(jobDir, 'result.json'), JSON.stringify({ ...result, timingsMs: r.timingsMs }, null, 2));
+    return result;
+  } finally {
+    stopGpu();
+    log.end();
+  }
+}
