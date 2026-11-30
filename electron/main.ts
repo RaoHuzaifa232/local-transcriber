@@ -21,8 +21,11 @@ const tools: Tools = {
   engine: new WhisperCppEngine(path.join(VENDOR, 'whisper', WHISPER_VARIANT, 'whisper-cli.exe')),
 };
 
-const smokeOut = process.argv.find((a) => a.startsWith('--smoke='))?.slice('--smoke='.length);
+const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+const smokeOut = arg('smoke');
+const smokeFile = arg('smoke-file');
 const rendererReady = Promise.withResolvers<void>();
+const jobFinished = Promise.withResolvers<void>();
 let runningJob: AbortController | null = null; // one job at a time keeps VRAM free for it
 
 protocol.registerSchemesAsPrivileged([
@@ -83,6 +86,7 @@ void app.whenReady().then(() => {
     runningJob = job;
     const emit = (e: JobEvent) => {
       if (!event.sender.isDestroyed()) event.sender.send('job:event', e);
+      if (e.type === 'done' || e.type === 'error') jobFinished.resolve();
     };
     transcribe(mediaPath, modelId, tools, emit, job.signal)
       .then((result) => emit({ type: 'done', result }))
@@ -127,17 +131,28 @@ function createWindow(): BrowserWindow {
   return win;
 }
 
-/** `electron . --smoke=out.png`: waits for the UI to call window.api, checks isolation, saves a screenshot, exits. */
+/**
+ * `electron . --smoke=out.png [--smoke-file=<media>]`: waits for the UI to call window.api, checks isolation,
+ * optionally starts a transcription from inside the page (UI -> preload -> IPC -> job), then saves a screenshot.
+ */
 async function runSmokeTest(win: BrowserWindow, out: string): Promise<void> {
-  const timeout = setTimeout(() => {
-    console.error('smoke: FAILED, the UI did not call window.api within 20 s');
+  const failAfter = (ms: number, what: string) => setTimeout(() => {
+    console.error(`smoke: FAILED, ${what}`);
     app.exit(1);
-  }, 20_000);
+  }, ms);
+  let timeout = failAfter(20_000, 'the UI did not call window.api within 20 s');
   await rendererReady.promise;
   await new Promise((resolve) => setTimeout(resolve, 500)); // let Angular render the reply
   const isolation: string = await win.webContents.executeJavaScript(
     'JSON.stringify({ require: typeof require, process: typeof process, api: Object.keys(window.api) })',
   );
+  if (smokeFile) {
+    clearTimeout(timeout);
+    timeout = failAfter(60 * 60_000, 'the transcription did not finish within 60 min');
+    await win.webContents.executeJavaScript(`window.api.transcribe(${JSON.stringify(smokeFile)}, 'large-v3')`);
+    await jobFinished.promise;
+    await new Promise((resolve) => setTimeout(resolve, 1000)); // let the result render
+  }
   await mkdir(path.dirname(path.resolve(out)), { recursive: true });
   await writeFile(out, (await win.webContents.capturePage()).toPNG());
   clearTimeout(timeout);
