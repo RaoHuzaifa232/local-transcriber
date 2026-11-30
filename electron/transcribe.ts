@@ -44,10 +44,10 @@ export function isAsciiPath(p: string): boolean {
 }
 
 /**
- * VRAM a job adds on the RTX 5060, measured with beam size 5 (large-v3: 4.0-4.2 GB, turbo: 2.0 GB), plus headroom.
- * ponytail: measured on short clips; Phase 1's long-video run confirms or raises these.
+ * VRAM a job adds on the RTX 5060 (beam size 5, -mc 0), plus about 10% headroom. Largest measured: large-v3
+ * 4,440 MiB and turbo 2,061 MiB on a 116-minute recording (short clips need less).
  */
-export const VRAM_NEEDED_MIB: Record<ModelId, number> = { 'large-v3': 4400, 'large-v3-turbo': 2200 };
+export const VRAM_NEEDED_MIB: Record<ModelId, number> = { 'large-v3': 4800, 'large-v3-turbo': 2300 };
 
 const gb = (mib: number) => (mib / 1024).toFixed(1);
 

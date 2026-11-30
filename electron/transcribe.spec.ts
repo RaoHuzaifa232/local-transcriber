@@ -45,7 +45,7 @@ describe('vramShortfall', () => {
 
   it('refuses large-v3 when other programs hold most of the VRAM (measured: 6443 MiB in use), and suggests Fast', () => {
     const reason = vramShortfall('large-v3', vram(6443));
-    expect(reason).toMatch(/needs about 4\.3 GB, but only 1\.7 of 8\.0 GB is free because other programs are using 6\.3 GB/);
+    expect(reason).toMatch(/needs about 4\.7 GB, but only 1\.7 of 8\.0 GB is free because other programs are using 6\.3 GB/);
     expect(reason).toContain('or choose Fast');
   });
 
