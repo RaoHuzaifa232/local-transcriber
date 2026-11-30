@@ -8,7 +8,7 @@ Priorities, in order: accuracy, reliability, GPU speed, clean UI.
 
 ## Status
 
-**Phase 0, project skeleton: in progress.** Sections marked *planned* are not built yet. The phase plan is in [CLAUDE.md](CLAUDE.md).
+**Phase 0, project skeleton: built and tested, awaiting review.** The app window opens with a sandboxed UI, but it can't transcribe yet; that's Phase 1. Sections marked *planned* are not built yet. The phase plan is in [CLAUDE.md](CLAUDE.md).
 
 ## Requirements
 
@@ -29,12 +29,35 @@ winget install --id Microsoft.VisualStudio.2022.BuildTools --exact --override "-
 winget install --id Nvidia.CUDA --exact --version 13.5
 ```
 
-## Setup (*planned, Phase 0*)
+## Setup
+
+```powershell
+npm install
+npm run setup
+```
+
+- `npm install` installs exactly pinned packages; `.npmrc` sets `save-exact`.
+- `npm run setup` downloads FFmpeg 9.1 (gyan.dev essentials build) into `vendor/ffmpeg` and checks its SHA-256 before using it. It skips the download when that version is already installed.
+- Electron downloads its own runtime the first time it starts, verified against checksums shipped in the `electron` package.
 
 ## CUDA build of whisper.cpp (*planned, Phase 1*)
 
-## Run (*planned, Phase 0*)
+## Run
 
-## Test (*planned, Phase 0*)
+```powershell
+npm start
+```
+
+This builds the UI and the main process in development mode, then opens the app.
+
+## Test
+
+```powershell
+npm test
+npm run smoke
+```
+
+- `npm test` runs the Angular UI tests, then the main-process and setup-script tests (Vitest).
+- `npm run smoke` makes a production build and opens the app. It checks that the UI has no Node access and can reach the preload API, saves a screenshot to `tmp/smoke.png`, then exits with code 0 on success.
 
 ## Package (*planned, Phase 4*)

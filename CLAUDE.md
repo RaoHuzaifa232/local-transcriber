@@ -9,7 +9,7 @@ Priorities, in order: 1) accuracy, 2) reliability, 3) GPU speed, 4) clean UI.
 
 ## Current phase
 
-**Phase 0**: git, GitHub repo and project skeleton (branch `phase-0-skeleton`).
+**Phase 0**: git, GitHub repo and project skeleton (branch `phase-0-skeleton`). Built and tested; waiting for the user's approval before merging.
 
 | Phase | Branch | Scope |
 |---|---|---|
@@ -45,6 +45,18 @@ Electron main: validates every IPC call
 - FFmpeg 9.1 essentials build (gyan.dev)
 - Models: `ggml-large-v3.bin` (default), `ggml-large-v3-turbo.bin` ("Fast"), Silero VAD `ggml-silero-v6.2.0.bin`
 
+## Verified toolchain (2026-12-01)
+
+| Tool | Version | Notes |
+|---|---|---|
+| Visual Studio 2022 Build Tools | 17.14.37906.3 | MSVC 19.44.35230, Windows SDK 10.0.26100.0. CMake 3.31.6 and Ninja 1.12.1 are bundled under `Common7\IDE\CommonExtensions\Microsoft\CMake` (not on PATH; locate them with vswhere). |
+| CUDA Toolkit | 13.5 (nvcc V13.5.37) | `CUDA_PATH` is set machine-wide. Runtime DLLs (cudart, cublas, cublasLt) are in `bin\x64`. The VS integration (`CUDA 13.5.props`) is installed in the Build Tools. |
+| NVIDIA driver | 621.24 | CUDA runtime and driver report 13.5 |
+
+- A native `-arch=sm_120` test kernel built with nvcc + MSVC ran on the RTX 5060 (compute capability 12.0).
+- Shells started before the installs keep the old PATH. Call `nvcc`, `gh` and `cmake` by full path, or open a new terminal.
+- `vcvars64.bat` prints "'vswhere.exe' is not recognized". This is harmless: the environment is still set up.
+
 ## Rules
 
 ### Way of working
@@ -77,6 +89,28 @@ Electron main: validates every IPC call
 - Noise reduction is optional and off by default.
 - Change defaults only after comparing settings with the WER harness.
 
+## Layout
+
+| Path | Contents |
+|---|---|
+| `src/` | Angular UI (standalone components, signals, zoneless, Tailwind) |
+| `electron/` | Main process and preload, compiled by `tsc -p electron` to `dist-electron/` (CommonJS) |
+| `shared/api.ts` | The `window.api` contract. The UI reaches the main process only through it. |
+| `scripts/setup.mjs` | Fetches pinned native tools into `vendor/` with SHA-256 checks |
+| `vendor/`, `dist/`, `dist-electron/`, `tmp/` | Generated, gitignored |
+
+Conventions:
+- Pure logic goes in files that don't import `electron`, so Vitest can test it (example: `electron/security.ts`).
+- Every IPC handler first checks that the sender is `app://local`.
+- npm 11 blocks dependency install scripts by default, and none are approved. Electron 45 downloads its binary on first run instead.
+
 ## Commands
 
-None yet. They are added here as they become real.
+| Command | What it does |
+|---|---|
+| `npm install` | Install the pinned packages |
+| `npm run setup` | Fetch pinned FFmpeg into `vendor/` with a SHA-256 check (the whisper.cpp build is added in Phase 1) |
+| `npm start` | Development build of the UI and main process, then launch Electron |
+| `npm run build` | Production build: `dist/` (UI) and `dist-electron/` (main and preload) |
+| `npm test` | `ng test` (Vitest, jsdom), then Vitest for `electron/` and `scripts/` |
+| `npm run smoke` | Production build, launch, check renderer isolation and the preload API, screenshot to `tmp/smoke.png` |

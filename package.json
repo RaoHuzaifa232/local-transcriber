@@ -1,0 +1,39 @@
+{
+  "name": "local-transcriber",
+  "version": "0.1.0",
+  "description": "Offline English transcription with whisper.cpp on an NVIDIA GPU",
+  "private": true,
+  "main": "dist-electron/electron/main.js",
+  "packageManager": "npm@11.16.0",
+  "scripts": {
+    "ng": "ng",
+    "build": "ng build && tsc -p electron",
+    "build:dev": "ng build --configuration development && tsc -p electron",
+    "start": "npm run build:dev && electron .",
+    "watch": "ng build --watch --configuration development",
+    "test": "ng test --watch=false && vitest run electron scripts",
+    "smoke": "npm run build && electron . --smoke=tmp/smoke.png",
+    "setup": "node scripts/setup.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@angular/build": "22.3.0",
+    "@angular/cli": "22.3.0",
+    "@angular/common": "22.3.0",
+    "@angular/compiler": "22.3.0",
+    "@angular/compiler-cli": "22.3.0",
+    "@angular/core": "22.3.0",
+    "@angular/platform-browser": "22.3.0",
+    "@tailwindcss/postcss": "4.3.5",
+    "@types/node": "24.19.4",
+    "electron": "45.5.0",
+    "jsdom": "31.0.1",
+    "postcss": "8.5.34",
+    "prettier": "3.10.1",
+    "rxjs": "7.8.2",
+    "tailwindcss": "4.3.5",
+    "tslib": "2.9.1",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}
