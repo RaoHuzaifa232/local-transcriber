@@ -9,7 +9,7 @@ Priorities, in order: 1) accuracy, 2) reliability, 3) GPU speed, 4) clean UI.
 
 ## Current phase
 
-**Phase 0**: git, GitHub repo and project skeleton (branch `phase-0-skeleton`). Built and tested; waiting for the user's approval before merging.
+**Phase 1**: GPU proof (branch `phase-1-gpu-proof`). Built and measured on the user's 116-minute recording; waiting for the user's approval before merging. Phase 0 is merged into `main`.
 
 | Phase | Branch | Scope |
 |---|---|---|
@@ -18,6 +18,7 @@ Priorities, in order: 1) accuracy, 2) reliability, 3) GPU speed, 4) clean UI.
 | 2 | `phase-2-editor` | editor synced to the player, confidence review, search and replace, undo and redo, autosave, exports |
 | 3 | `phase-3-queue` | batch queue, history, settings, vocabulary, themes, shortcuts |
 | 4 | `phase-4-release` | WER harness, edge-case tests, Windows installer |
+| later | (not scheduled) | Speaker labels: a local diarization step (sherpa-onnx 2.0.3, Apache-2.0, Windows x64 build) run as a separate program on the extracted audio, labels per segment or word by time overlap, rename and fix in the editor, names in exports. The user chose "later phase" on 2026-12-01. |
 
 ## Architecture
 
@@ -57,6 +58,22 @@ Electron main: validates every IPC call
 - Shells started before the installs keep the old PATH. Call `nvcc`, `gh` and `cmake` by full path, or open a new terminal.
 - `vcvars64.bat` prints "'vswhere.exe' is not recognized". This is harmless: the environment is still set up.
 
+## Verified behaviour (Phase 1, whisper.cpp v1.9.6 on the RTX 5060)
+
+- **CUDA proof in `whisper.log`:** `ggml_cuda_init: found 1 CUDA devices`, `Device 0: NVIDIA GeForce RTX 5060 Laptop GPU, compute capability 12.0`, `use gpu = 1`, `flash attn = 1`, `whisper_model_load: CUDA0 total size = 3094.36 MB`, `whisper_backend_init_gpu: using CUDA0 backend`.
+- **False "no GPU found":** the Silero VAD context is CPU-only by design and logs `whisper_backend_init_gpu: no GPU found` after the model got `CUDA0`. `GpuPolicy` ignores that line once a GPU is selected. Real "no GPU" signals are `ggml_cuda_init: failed to initialize CUDA`, `whisper_model_load: CPU total size`, and `no GPU found` before `using CUDA0 backend`.
+- **Hidden GPU** (`CUDA_VISIBLE_DEVICES=-1`) stops the job on the first log line. Tested with `bench --hide-gpu`.
+- **VRAM overcommit:** when several programs together need more VRAM than exists, Windows (WDDM) moves GPU memory into system RAM instead of failing. Jobs then slow from 3–5 s to 6–16 s on the JFK clip. An NVIDIA profile for `whisper-cli.exe` with "CUDA – Sysmem Fallback Policy: Prefer No Sysmem Fallback" (set by the user on 2026-12-01) did not change that. So `transcribe.ts` refuses to start when free VRAM is below `VRAM_NEEDED_MIB` (the user chose "fail clearly").
+- **Repetition loops:** with whisper.cpp's default previous-text context, one sentence repeated for 16+ minutes of a 116-minute call (2,041 of 2,072 segments repeated the one before). whisper.cpp's loop check (entropy of the last 32 tokens below 2.4) only catches loops of about 11 distinct tokens or fewer. Decoding without context (`-mc 0`) removed it: no loop-like minute in 116 minutes, and 2.2x faster. The user approved `-mc 0` as the default. A punctuated "style" prompt brought loops back, so prompts must be loop-tested (Phase 3 vocabulary).
+- **Long file (the user's 116-minute call, large-v3, `-mc 0`, through the app):** 352.7 s, 19.8x real time. VRAM 1.03 → 5.37 GB peak (+4.34 GB; whisper.cpp buffers 3.39 GB). 1,224 segments, 14,988 words, 2.8% of words below 50% confidence. Without `-mc 0` the same file used +5.3 GB and 13.2 min because of the loop.
+- **Short clip (JFK, 11 s):** large-v3 3.2 s, +4.0–4.2 GB VRAM; turbo 1.9 s, +2.0 GB. The model load (2–3.6 s) dominates short clips.
+- **Build choice: native (`120a-real`).** The README's arch-86 build JIT-compiles PTX on first run (about 33 s, cached in `%APPDATA%\NVIDIA\ComputeCache`), took 360.6 s vs native's 352.7 s on the 116-minute file, and its `ggml-cuda.dll` is 57 MB vs 38 MB. It was removed from setup.
+- **GPU vs CPU** (`bench --cpu-check`) gives identical text on the JFK clip and on the first 60 s of the user's recording, for both builds (0.00% WER). The open cuBLAS issues for compute capability 12.0 did not show up. Output is deterministic for a given input, but the same audio cut differently (a 10-minute clip vs the whole file) changes about 7% of words, because VAD segments it differently.
+- **Two app instances** started jobs on the same file within seconds, and each counted the other's VRAM as "other programs". The app now holds a single-instance lock; smoke tests use their own profile. A job that starts while a finished one is still releasing VRAM waits up to 10 s.
+- **Speaker separation:** whisper-cli's `--diarize` needs each speaker on a separate stereo channel. The user's recordings carry the same mix on both channels (L−R is −85.5 dB vs −23.4 dB of speech), so it cannot work. `--tinydiarize` needs a special small.en model. See "later" in the phase table.
+- **Downloads:** the Wi-Fi here stalls and drops. The large-v3 download was interrupted twice and resumed correctly, and its SHA-256 matched.
+- **Word confidence:** punctuation tokens can lower a word's confidence (`you,` p=0.35 came from the comma). Decide how to treat punctuation when building the Phase 2 highlighting.
+
 ## Rules
 
 ### Way of working
@@ -67,7 +84,7 @@ Electron main: validates every IPC call
 
 ### Git
 - One branch per phase. Small commits with Conventional Commit messages.
-- Before every commit, review the staged files for secrets, personal files and large files.
+- Before every commit, review the staged files for secrets, personal files and large files: `npm run review`.
 - Never commit binaries (whisper.cpp, FFmpeg, CUDA DLLs), models, media, transcripts, app data, logs or `.env` files.
 - Never force push or rewrite history.
 
@@ -80,6 +97,7 @@ Electron main: validates every IPC call
 - Default model is large-v3 (not turbo); turbo is the "Fast" option. Language is `en`.
 - Audio is converted with FFmpeg to 16 kHz, mono, 16-bit PCM WAV.
 - Use beam search. Temperature fallback stays on: never pass `-nf`.
+- Decode each window without the previous text (`-mc 0`). Any prompt (vocabulary) must be static per window (`--carry-initial-prompt` with `-mc` = prompt tokens + 1), never the rolling text, and must be loop-tested.
 - Silero VAD is tuned so quiet speech is not cut. Validate any VAD change with the WER harness (cut speech shows up as deletions).
 - Run one job at a time. On GPU failure or out-of-memory, show the reason. Never switch to the CPU or a smaller model without asking.
 - whisper.cpp silently continues on the CPU when GPU init fails. Require `using CUDA0 backend` in stderr, or fail the job.
@@ -95,9 +113,15 @@ Electron main: validates every IPC call
 |---|---|
 | `src/` | Angular UI (standalone components, signals, zoneless, Tailwind) |
 | `electron/` | Main process and preload, compiled by `tsc -p electron` to `dist-electron/` (CommonJS) |
-| `shared/api.ts` | The `window.api` contract. The UI reaches the main process only through it. |
-| `scripts/setup.mjs` | Fetches pinned native tools into `vendor/` with SHA-256 checks |
+| `electron/engine/` | `engine.ts`: the `TranscriptionEngine` interface. `whisper-cpp.ts`: argument builder, UTF-8 response file, log parser, `GpuPolicy` (no CPU fallback), JSON-to-words parser |
+| `electron/transcribe.ts` | One job end to end: input checks, ASCII job folder, probe, extract, free-VRAM check, engine, `result.json` |
+| `electron/ffmpeg.ts`, `electron/gpu.ts` | FFmpeg probe and extraction; nvidia-smi VRAM sampling |
+| `shared/api.ts` | The `window.api` contract and job events. The UI reaches the main process only through it. |
+| `scripts/setup.mjs` | Pinned FFmpeg, models (resumable, SHA-256) and the whisper.cpp CUDA build |
+| `scripts/bench.mjs`, `scripts/wer.mjs` | Command-line measurements with the app's engine; word error rate |
+| `scripts/review-staged.mjs` | Pre-commit review of staged files |
 | `vendor/`, `dist/`, `dist-electron/`, `tmp/` | Generated, gitignored |
+| `%LOCALAPPDATA%\local-transcriber\` | `models\`, `jobs\<time>\` (audio, args, log, raw JSON, result) and `app.log` |
 
 Conventions:
 - Pure logic goes in files that don't import `electron`, so Vitest can test it (example: `electron/security.ts`).
@@ -109,8 +133,11 @@ Conventions:
 | Command | What it does |
 |---|---|
 | `npm install` | Install the pinned packages |
-| `npm run setup` | Fetch pinned FFmpeg into `vendor/` with a SHA-256 check (the whisper.cpp build is added in Phase 1) |
+| `npm run setup [-- ffmpeg models whisper]` | Pinned FFmpeg, models and the whisper.cpp CUDA build (needs `CUDA_PATH`) |
 | `npm start` | Development build of the UI and main process, then launch Electron |
 | `npm run build` | Production build: `dist/` (UI) and `dist-electron/` (main and preload) |
 | `npm test` | `ng test` (Vitest, jsdom), then Vitest for `electron/` and `scripts/` |
 | `npm run smoke` | Production build, launch, check renderer isolation and the preload API, screenshot to `tmp/smoke.png` |
+| `npx electron . --smoke=<png> --smoke-file=<media>` | Same, plus a real transcription started from inside the page |
+| `npm run bench -- <media> [--model] [--hide-gpu]` | Engine measurements from the command line; `--cpu-check <job> --seconds N` compares GPU and CPU text |
+| `npm run review` | Check staged files before committing |
