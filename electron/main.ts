@@ -1,13 +1,47 @@
-import { app, BrowserWindow, ipcMain, net, protocol, session, type IpcMainInvokeEvent } from 'electron';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { app, BrowserWindow, dialog, ipcMain, net, protocol, session, type IpcMainInvokeEvent } from 'electron';
+import { appendFile, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { AppInfo } from '../shared/api';
+import type { AppInfo, JobEvent } from '../shared/api';
+import { WhisperCppEngine } from './engine/whisper-cpp';
 import { APP_ORIGIN, isTrustedUrl, resolveAppFile } from './security';
+import { MEDIA_EXTENSIONS, transcribe, validateMediaPath, validateModel, type Tools } from './transcribe';
 
 const RENDERER_ROOT = path.join(__dirname, '..', '..', 'dist', 'local-transcriber', 'browser');
-const smokeOut = process.argv.find((a) => a.startsWith('--smoke='))?.slice('--smoke='.length);
+// ponytail: development layout (repo vendor/ folder); the Phase 4 installer moves these into resources/.
+const VENDOR = path.join(__dirname, '..', '..', 'vendor');
+const DATA = path.join(process.env['LOCALAPPDATA'] ?? app.getPath('appData'), 'local-transcriber');
+const tools: Tools = {
+  ffmpeg: path.join(VENDOR, 'ffmpeg', 'ffmpeg.exe'),
+  ffprobe: path.join(VENDOR, 'ffmpeg', 'ffprobe.exe'),
+  modelsDir: path.join(DATA, 'models'),
+  jobsDir: path.join(DATA, 'jobs'),
+  engine: new WhisperCppEngine(path.join(VENDOR, 'whisper', 'native', 'whisper-cli.exe')),
+};
+
+const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+const smokeOut = arg('smoke');
+const smokeFile = arg('smoke-file');
 const rendererReady = Promise.withResolvers<void>();
+const jobFinished = Promise.withResolvers<void>();
+let jobOutcome = 'not started';
+let runningJob: AbortController | null = null; // one job at a time keeps VRAM free for it
+
+// One app instance: two windows running jobs at once fight over VRAM (seen on 2026-12-01). A second launch
+// focuses the open window instead. Smoke tests run beside the user's app, so they get their own profile and lock.
+if (smokeOut) app.setPath('userData', path.join(app.getPath('temp'), `local-transcriber-smoke-${process.pid}`));
+if (!app.requestSingleInstanceLock()) app.exit(0);
+app.on('second-instance', () => {
+  const win = BrowserWindow.getAllWindows()[0];
+  if (win?.isMinimized()) win.restore();
+  win?.focus();
+});
+/** Local diagnostics only: job starts, rejections and outcomes, so failures shown in the UI can be traced later. */
+const appLog = (line: string) => {
+  void mkdir(DATA, { recursive: true })
+    .then(() => appendFile(path.join(DATA, 'app.log'), `${new Date().toISOString()} ${line}\n`))
+    .catch(() => {});
+};
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
@@ -23,6 +57,7 @@ app.on('web-contents-created', (_event, contents) => {
 });
 
 app.on('window-all-closed', () => app.quit());
+app.on('will-quit', () => runningJob?.abort()); // never leave whisper.cpp running on the GPU
 
 void app.whenReady().then(() => {
   protocol.handle('app', (request) => {
@@ -47,6 +82,52 @@ void app.whenReady().then(() => {
       chrome: process.versions.chrome,
       node: process.versions.node,
     };
+  });
+
+  ipcMain.handle('file:choose', async (event) => {
+    assertTrustedSender(event);
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const options = { properties: ['openFile' as const], filters: [{ name: 'Audio and video', extensions: MEDIA_EXTENSIONS }] };
+    const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    return picked.canceled ? null : (picked.filePaths[0] ?? null);
+  });
+
+  ipcMain.handle('job:start', (event, file: unknown, model: unknown) => {
+    assertTrustedSender(event);
+    let mediaPath: string;
+    let modelId: ReturnType<typeof validateModel>;
+    try {
+      mediaPath = validateMediaPath(file);
+      modelId = validateModel(model);
+      if (runningJob) throw new Error('A transcription is already running.');
+    } catch (err) {
+      appLog(`job rejected: ${JSON.stringify(file)} ${String(model)}: ${(err as Error).message}`);
+      throw err;
+    }
+    appLog(`job started: ${mediaPath} (${modelId})`);
+    const job = new AbortController();
+    runningJob = job;
+    const emit = (e: JobEvent) => {
+      if (!event.sender.isDestroyed()) event.sender.send('job:event', e);
+      if (e.type === 'error') {
+        jobOutcome = `failed: ${e.reason}`;
+        appLog(`job failed: ${mediaPath}: ${e.reason}`);
+      }
+      if (e.type === 'done') {
+        jobOutcome = 'done';
+        appLog(`job done: ${mediaPath} -> ${e.result.jobDir}`);
+      }
+      if (e.type === 'done' || e.type === 'error') jobFinished.resolve();
+    };
+    transcribe(mediaPath, modelId, tools, emit, job.signal)
+      .then((result) => emit({ type: 'done', result }))
+      .catch((err: unknown) => emit({ type: 'error', reason: err instanceof Error ? err.message : String(err) }))
+      .finally(() => (runningJob = null));
+  });
+
+  ipcMain.handle('job:cancel', (event) => {
+    assertTrustedSender(event);
+    runningJob?.abort();
   });
 
   const win = createWindow();
@@ -81,20 +162,37 @@ function createWindow(): BrowserWindow {
   return win;
 }
 
-/** `electron . --smoke=out.png`: waits for the UI to call window.api, checks isolation, saves a screenshot, exits. */
+/**
+ * `electron . --smoke=out.png [--smoke-file=<media>]`: waits for the UI to call window.api, checks isolation,
+ * optionally starts a transcription from inside the page (UI -> preload -> IPC -> job), then saves a screenshot.
+ */
 async function runSmokeTest(win: BrowserWindow, out: string): Promise<void> {
-  const timeout = setTimeout(() => {
-    console.error('smoke: FAILED, the UI did not call window.api within 20 s');
+  const failAfter = (ms: number, what: string) => setTimeout(() => {
+    console.error(`smoke: FAILED, ${what}`);
     app.exit(1);
-  }, 20_000);
+  }, ms);
+  let timeout = failAfter(20_000, 'the UI did not call window.api within 20 s');
   await rendererReady.promise;
   await new Promise((resolve) => setTimeout(resolve, 500)); // let Angular render the reply
   const isolation: string = await win.webContents.executeJavaScript(
     'JSON.stringify({ require: typeof require, process: typeof process, api: Object.keys(window.api) })',
   );
+  if (smokeFile) {
+    clearTimeout(timeout);
+    timeout = failAfter(60 * 60_000, 'the transcription did not finish within 60 min');
+    await win.webContents.executeJavaScript(`window.api.transcribe(${JSON.stringify(smokeFile)}, 'large-v3')`)
+      .catch((err: unknown) => {
+        jobOutcome = `rejected: ${err instanceof Error ? err.message : String(err)}`;
+        jobFinished.resolve();
+      });
+    await jobFinished.promise;
+    await new Promise((resolve) => setTimeout(resolve, 1000)); // let the result render
+    console.log(`smoke: job ${jobOutcome}`);
+  }
   await mkdir(path.dirname(path.resolve(out)), { recursive: true });
   await writeFile(out, (await win.webContents.capturePage()).toPNG());
   clearTimeout(timeout);
-  console.log(`smoke: ok ${isolation} -> ${out}`);
-  app.exit(0);
+  const ok = !smokeFile || jobOutcome === 'done';
+  console.log(`smoke: ${ok ? 'ok' : 'FAILED'} ${isolation} -> ${out}`);
+  app.exit(ok ? 0 : 1);
 }
