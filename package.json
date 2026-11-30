@@ -11,8 +11,9 @@
     "build:dev": "ng build --configuration development && tsc -p electron",
     "start": "npm run build:dev && electron .",
     "watch": "ng build --watch --configuration development",
-    "test": "ng test --watch=false && vitest run electron",
-    "smoke": "npm run build && electron . --smoke=tmp/smoke.png"
+    "test": "ng test --watch=false && vitest run electron scripts",
+    "smoke": "npm run build && electron . --smoke=tmp/smoke.png",
+    "setup": "node scripts/setup.mjs"
   },
   "dependencies": {},
   "devDependencies": {
