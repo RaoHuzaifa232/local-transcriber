@@ -15,5 +15,5 @@
     "sourceMap": true
   },
   "include": ["**/*.ts", "../shared/**/*.ts"],
-  "exclude": ["**/*.spec.ts"]
+  "exclude": ["**/*.spec.ts", "../shared/**/*.spec.ts"]
 }
