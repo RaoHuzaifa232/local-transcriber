@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import type { JobEvent, Project } from '../../shared/api';
+import { DEFAULT_SETTINGS, type JobEvent, type Project, type QueueState } from '../../shared/api';
 import { App } from './app';
 
 const project: Project = {
@@ -10,18 +10,35 @@ const project: Project = {
 
 describe('App', () => {
   let emit: (event: JobEvent) => void;
+  let pushQueue: (state: QueueState) => void;
   let last: string | null;
+  let queue: QueueState;
+  let calls: string[];
 
   beforeEach(async () => {
     last = null;
+    queue = { items: [], paused: false };
+    calls = [];
     (window as unknown as { api: unknown }).api = {
       info: async () => ({ version: '0.1.0', electron: '45.5.0', chrome: '156.0', node: '24.22.3' }),
+      getSettings: async () => DEFAULT_SETTINGS,
+      getQueue: async () => queue,
+      onQueue: (listener: (state: QueueState) => void) => {
+        pushQueue = listener;
+        return () => {};
+      },
       onJobEvent: (listener: (event: JobEvent) => void) => {
         emit = listener;
         return () => {};
       },
       lastProject: async () => last,
       openProject: async () => project,
+      addToQueue: async (files: string[]) => {
+        calls.push(`add ${files.join(',')}`);
+        return ['notes.txt: Unsupported file type ".txt".'];
+      },
+      retryItem: async (id: string) => void calls.push(`retry ${id}`),
+      resumeQueue: async () => void calls.push('resume'),
     };
     await TestBed.configureTestingModule({ imports: [App] }).compileComponents();
   });
@@ -56,5 +73,53 @@ describe('App', () => {
     await settle(fixture);
     const el = fixture.nativeElement as HTMLElement;
     expect(el.querySelector('app-editor')?.textContent).toContain('Hello');
+  });
+
+  it('shows each queued file with its state, progress and the action that fits it', async () => {
+    const fixture = TestBed.createComponent(App);
+    await settle(fixture);
+    pushQueue({
+      paused: false,
+      items: [
+        { id: '1', file: 'D:\\a.mp4', model: 'large-v3', status: 'running' },
+        { id: '2', file: 'D:\\b.mp4', model: 'large-v3-turbo', status: 'failed', error: 'The GPU ran out of memory.' },
+        { id: '3', file: 'D:\\c.mp4', model: 'large-v3', status: 'waiting' },
+      ],
+    });
+    emit({ type: 'stage', stage: 'transcribing' });
+    emit({ type: 'progress', stage: 'transcribing', percent: 42 });
+    await settle(fixture);
+    const rows = [...(fixture.nativeElement as HTMLElement).querySelectorAll('[aria-label=Queue] li')];
+    expect(rows.map((r) => r.getAttribute('data-status'))).toEqual(['running', 'failed', 'waiting']);
+    expect(rows[0].textContent).toContain('Transcribing on the GPU');
+    expect(rows[0].textContent).toContain('42%');
+    expect(rows[1].textContent).toContain('The GPU ran out of memory.');
+    const retry = [...rows[1].querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Retry');
+    retry!.click();
+    await settle(fixture);
+    expect(calls).toEqual(['retry 2']);
+  });
+
+  it('offers to restart files left waiting when the app closed', async () => {
+    queue = { paused: true, items: [{ id: '1', file: 'D:\\a.mp4', model: 'large-v3', status: 'waiting' }] };
+    const fixture = TestBed.createComponent(App);
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('1 file was waiting when the app closed.');
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Start')!.click();
+    await settle(fixture);
+    expect(calls).toEqual(['resume']);
+  });
+
+  it('adds dropped files and says which ones were refused', async () => {
+    const fixture = TestBed.createComponent(App);
+    await settle(fixture);
+    (window as unknown as { api: { pathForFile: (f: File) => string } }).api.pathForFile = (f) => `D:\\${f.name}`;
+    const drop = new Event('drop') as DragEvent;
+    Object.defineProperty(drop, 'dataTransfer', { value: { files: [new File([], 'a.mp4'), new File([], 'notes.txt')] } });
+    document.dispatchEvent(drop);
+    await settle(fixture);
+    expect(calls).toEqual(['add D:\\a.mp4,D:\\notes.txt']);
+    expect((fixture.nativeElement as HTMLElement).querySelector('[role=alert]')?.textContent).toContain('notes.txt: Unsupported file type');
   });
 });

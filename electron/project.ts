@@ -1,6 +1,6 @@
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { Edits, Project } from '../shared/api';
+import type { Edits, HistoryEntry, Project } from '../shared/api';
 import { parseTranscript } from './engine/whisper-cpp';
 import { MEDIA_EXTENSIONS } from './transcribe';
 
@@ -36,7 +36,11 @@ export function validateEdits(value: unknown, segmentCount: number): Edits {
 /** Opens a finished job. Segments are re-read from whisper.cpp's untouched output, so parser fixes reach old jobs. */
 export async function openProject(jobsDir: string, id: string): Promise<Project> {
   const dir = path.join(jobsDir, validateJobId(id));
-  const result = JSON.parse(await readFile(path.join(dir, 'result.json'), 'utf8')) as { file: string; model: Project['model']; durationSec: number };
+  const summary = await readFile(path.join(dir, 'result.json'), 'utf8').catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') throw new Error('This transcript is no longer on disk. It may have been moved to the Recycle Bin.');
+    throw err;
+  });
+  const result = JSON.parse(summary) as { file: string; model: Project['model']; durationSec: number };
   const segments = parseTranscript(JSON.parse(await readFile(path.join(dir, 'whisper.json'), 'utf8')));
   segmentCounts.set(id, segments.length);
   let edits: Edits = { text: {}, dismissed: [] };
@@ -66,6 +70,28 @@ export async function saveEdits(jobsDir: string, id: string, value: unknown): Pr
   const file = path.join(jobsDir, id, 'edits.json');
   await writeFile(`${file}.tmp`, JSON.stringify(edits), 'utf8');
   await rename(`${file}.tmp`, file);
+}
+
+/** Finished jobs (those with a result.json), newest first. Failed jobs keep their folder for the logs but are not listed. */
+export async function listHistory(jobsDir: string): Promise<HistoryEntry[]> {
+  const ids = (await readdir(jobsDir).catch(() => [] as string[])).filter((name) => {
+    try {
+      return validateJobId(name) === name;
+    } catch {
+      return false;
+    }
+  });
+  const entries = await Promise.all(ids.map(async (id): Promise<HistoryEntry | null> => {
+    try {
+      const r = JSON.parse(await readFile(path.join(jobsDir, id, 'result.json'), 'utf8')) as HistoryEntry;
+      // the id is the start time with ':' and '.' replaced: 2026-12-01T06-31-20-022Z
+      const createdAt = id.replace(/T(\d\d)-(\d\d)-(\d\d)-(\d{3})Z$/, 'T$1:$2:$3.$4Z');
+      return { id, file: r.file, model: r.model, durationSec: r.durationSec, createdAt };
+    } catch {
+      return null;
+    }
+  }));
+  return entries.filter((e) => e !== null).sort((a, b) => b.id.localeCompare(a.id));
 }
 
 export async function lastProject(dataDir: string, jobsDir: string): Promise<string | null> {

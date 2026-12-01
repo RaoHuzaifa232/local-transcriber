@@ -1,7 +1,7 @@
 import { createWriteStream, existsSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { JobEvent, ModelId, TranscriptResult, VramReading } from '../shared/api';
+import { PROMPT_TOKEN_LIMIT, type JobEvent, type ModelId, type TranscriptResult, type VadSettings, type VramReading } from '../shared/api';
 import type { TranscriptionEngine } from './engine/engine';
 import { extractAudio, probe } from './ffmpeg';
 import { watchGpu } from './gpu';
@@ -75,9 +75,20 @@ export function estimateSpillMiB(vram: VramReading, engineBuffersMiB: number): n
   return Math.max(0, Math.round(vram.baselineMiB + engineBuffersMiB - vram.totalMiB));
 }
 
+/** What a job runs with, taken from the settings when it starts. */
+export interface JobOptions {
+  model: ModelId;
+  vad: VadSettings;
+  /** Vocabulary prompt and its exact whisper.cpp token count, or null for none. */
+  prompt: { text: string; tokens: number } | null;
+  noiseReduction: boolean;
+}
+
 /** Runs one file end to end: probe, extract 16 kHz audio, transcribe on the GPU. */
-export async function transcribe(file: string, model: ModelId, tools: Tools, emit: (event: JobEvent) => void,
+export async function transcribe(file: string, job: JobOptions, tools: Tools, emit: (event: JobEvent) => void,
   signal: AbortSignal): Promise<TranscriptResult> {
+  const { model } = job;
+  if (job.prompt && job.prompt.tokens > PROMPT_TOKEN_LIMIT) throw new Error(`The vocabulary is longer than ${PROMPT_TOKEN_LIMIT} tokens.`);
   const modelPath = path.join(tools.modelsDir, MODEL_FILES[model]);
   const vadPath = path.join(tools.modelsDir, VAD_MODEL_FILE);
   for (const f of [modelPath, vadPath]) {
@@ -109,7 +120,7 @@ export async function transcribe(file: string, model: ModelId, tools: Tools, emi
     emit({ type: 'stage', stage: 'extracting' });
     const t0 = performance.now();
     const wav = path.join(jobDir, 'audio.wav');
-    await extractAudio(tools.ffmpeg, file, wav, media.durationSec,
+    await extractAudio(tools.ffmpeg, file, wav, media.durationSec, job.noiseReduction,
       (percent) => emit({ type: 'progress', stage: 'extracting', percent }), signal);
     const extractSec = (performance.now() - t0) / 1000;
 
@@ -125,7 +136,9 @@ export async function transcribe(file: string, model: ModelId, tools: Tools, emi
     if (shortfall) throw new Error(shortfall);
     engineRunning = true;
     const t1 = performance.now();
-    const r = await tools.engine.transcribe({ audioWav: wav, model: modelPath, vadModel: vadPath, workDir: jobDir, language: 'en' }, {
+    const r = await tools.engine.transcribe({
+      audioWav: wav, model: modelPath, vadModel: vadPath, workDir: jobDir, language: 'en', vad: job.vad, prompt: job.prompt,
+    }, {
       onProgress: (percent) => emit({ type: 'progress', stage: 'transcribing', percent }),
       onGpu: (gpu) => {
         emit({ type: 'gpu', gpu });
@@ -141,7 +154,8 @@ export async function transcribe(file: string, model: ModelId, tools: Tools, emi
       engineBuffersMiB: r.buffersMiB, vramSpillMiB: estimateSpillMiB(vram, r.buffersMiB), extractSec, transcribeSec,
       realTimeFactor: media.durationSec > 0 ? transcribeSec / media.durationSec : 0, jobId: path.basename(jobDir), jobDir,
     };
-    await writeFile(path.join(jobDir, 'result.json'), JSON.stringify({ ...result, timingsMs: r.timingsMs }, null, 2));
+    // Segments live in whisper.json (the raw output, re-parsed on open), so result.json stays small for the history list.
+    await writeFile(path.join(jobDir, 'result.json'), JSON.stringify({ ...result, segments: undefined, settings: job, timingsMs: r.timingsMs }, null, 2));
     return result;
   } finally {
     stopGpu();

@@ -11,12 +11,15 @@ export function probeArgs(input: string): string[] {
   return ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', '-i', `file:${input}`];
 }
 
-/** First audio track -> 16 kHz, mono, 16-bit PCM WAV, with machine-readable progress on stdout. */
-export function extractArgs(input: string, outWav: string): string[] {
+/**
+ * First audio track -> 16 kHz, mono, 16-bit PCM WAV, with machine-readable progress on stdout. `denoise` adds
+ * FFmpeg's FFT denoiser with an adaptive noise floor (afftdn, tn=1; options from the pinned build's -h filter=afftdn).
+ */
+export function extractArgs(input: string, outWav: string, denoise = false): string[] {
   return [
     '-nostdin', '-hide_banner', '-loglevel', 'error', '-y',
     '-i', `file:${input}`,
-    '-map', '0:a:0', '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le',
+    '-map', '0:a:0', '-vn', ...(denoise ? ['-af', 'afftdn=tn=1'] : []), '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le',
     '-progress', 'pipe:1', '-nostats',
     `file:${outWav}`,
   ];
@@ -67,10 +70,10 @@ export async function probe(ffprobe: string, file: string, signal: AbortSignal):
   }
 }
 
-export async function extractAudio(ffmpeg: string, input: string, outWav: string, durationSec: number,
+export async function extractAudio(ffmpeg: string, input: string, outWav: string, durationSec: number, denoise: boolean,
   onProgress: (percent: number) => void, signal: AbortSignal): Promise<void> {
   try {
-    await run(ffmpeg, extractArgs(input, outWav), signal, (line) => {
+    await run(ffmpeg, extractArgs(input, outWav, denoise), signal, (line) => {
       const t = parseProgressLine(line);
       if (t !== null && durationSec > 0) onProgress(Math.min(100, (t / durationSec) * 100));
     });

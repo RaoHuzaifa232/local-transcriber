@@ -1,4 +1,4 @@
-import type { GpuInfo, Segment } from '../../shared/api';
+import type { GpuInfo, Segment, VadSettings } from '../../shared/api';
 
 /** Engine-neutral contract, so the transcription backend can be replaced without touching the app. */
 export interface EngineRequest {
@@ -7,6 +7,9 @@ export interface EngineRequest {
   vadModel: string; // voice activity detection model file
   workDir: string; // ASCII-only folder for engine files
   language: 'en';
+  vad: VadSettings;
+  /** Vocabulary prompt with its exact token count, or null for none. */
+  prompt: { text: string; tokens: number } | null;
 }
 
 export interface EngineHooks {

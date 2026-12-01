@@ -78,6 +78,76 @@ export interface Project {
 
 export type ExportFormat = 'txt' | 'srt' | 'vtt' | 'docx';
 
+/** Silero VAD settings passed to whisper.cpp (-vt, -vspd, -vsd, -vp). */
+export interface VadSettings {
+  /** Speech probability above which audio counts as speech; lower keeps quieter speech. */
+  threshold: number;
+  minSpeechMs: number;
+  minSilenceMs: number;
+  speechPadMs: number;
+}
+
+export type Theme = 'system' | 'light' | 'dark';
+
+export interface Settings {
+  /** Model for newly added files. */
+  model: ModelId;
+  /** Names and terms given to whisper.cpp as its initial prompt, so it spells them right. */
+  vocabulary: string;
+  vad: VadSettings;
+  /** FFmpeg's afftdn denoiser before transcription. */
+  noiseReduction: boolean;
+  /** Where exports are saved by default; null means next to the source file. */
+  exportFolder: string | null;
+  theme: Theme;
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  model: 'large-v3',
+  vocabulary: '',
+  // Gentler than whisper.cpp's defaults (0.5 / 250 / 100 / 30) so quiet speech is kept.
+  // ponytail: first guess; the Phase 4 WER comparison decides the final values.
+  vad: { threshold: 0.35, minSpeechMs: 100, minSilenceMs: 500, speechPadMs: 200 },
+  noiseReduction: false,
+  exportFolder: null,
+  theme: 'system',
+};
+
+/**
+ * whisper.cpp keeps at most n_text_ctx/2 - 1 tokens of a carried prompt (223 for large-v3 and turbo) and silently
+ * drops the start of a longer one, so the app refuses longer vocabularies.
+ */
+export const PROMPT_TOKEN_LIMIT = 223;
+
+export type QueueStatus = 'waiting' | 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted';
+
+export interface QueueItem {
+  id: string;
+  file: string;
+  model: ModelId;
+  status: QueueStatus;
+  /** Why it failed or stopped. */
+  error?: string;
+  /** The finished project. */
+  jobId?: string;
+}
+
+export interface QueueState {
+  items: QueueItem[];
+  /** Files left waiting when the app closed wait for the user to start them again. */
+  paused: boolean;
+}
+
+/** A finished transcript in the history list. */
+export interface HistoryEntry {
+  id: string;
+  file: string;
+  model: ModelId;
+  durationSec: number;
+  /** When the job started (ISO time). */
+  createdAt: string;
+}
+
 export type JobEvent =
   | { type: 'stage'; stage: 'probing' | 'extracting' | 'loading' | 'transcribing' }
   | { type: 'progress'; stage: 'extracting' | 'transcribing'; percent: number }
@@ -92,10 +162,23 @@ export interface Api {
   info(): Promise<AppInfo>;
   /** Absolute path of a file dropped on the window. */
   pathForFile(file: File): string;
-  chooseFile(): Promise<string | null>;
-  transcribe(file: string, model: ModelId): Promise<void>;
-  cancel(): Promise<void>;
-  /** Returns a function that removes the listener. */
+  chooseFiles(): Promise<string[]>;
+  chooseFolder(): Promise<string | null>;
+  getSettings(): Promise<Settings>;
+  /** Validates and stores the settings; rejects with the reason (for example, a vocabulary over the token limit). */
+  saveSettings(settings: Settings): Promise<Settings>;
+  /** whisper.cpp's exact token count of the prompt made from this vocabulary. */
+  countPromptTokens(vocabulary: string): Promise<number>;
+  /** Queues files with the default model and starts the queue. Returns a reason for each file that was refused. */
+  addToQueue(files: string[]): Promise<string[]>;
+  cancelItem(id: string): Promise<void>;
+  retryItem(id: string): Promise<void>;
+  removeItem(id: string): Promise<void>;
+  resumeQueue(): Promise<void>;
+  getQueue(): Promise<QueueState>;
+  /** Each returns a function that removes the listener. */
+  onQueue(listener: (state: QueueState) => void): () => void;
+  /** Progress of the running queue item. */
   onJobEvent(listener: (event: JobEvent) => void): () => void;
   openProject(id: string): Promise<Project>;
   /** The project opened last, for reopening after a restart or crash. */
@@ -103,4 +186,8 @@ export interface Api {
   saveEdits(id: string, edits: Edits): Promise<void>;
   /** Asks where to save, then writes the transcript with the user's edits. Returns the path, or null if cancelled. */
   exportProject(id: string, format: ExportFormat): Promise<string | null>;
+  /** Finished transcripts, newest first. */
+  history(): Promise<HistoryEntry[]>;
+  /** Moves a transcript's folder to the Recycle Bin. */
+  removeProject(id: string): Promise<void>;
 }
