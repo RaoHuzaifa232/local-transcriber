@@ -9,7 +9,7 @@ Priorities, in order: 1) accuracy, 2) reliability, 3) GPU speed, 4) clean UI.
 
 ## Current phase
 
-**Phase 3**: batch queue, history, settings, vocabulary, themes, shortcuts (branch `phase-3-queue`). Built and tested, including a vocabulary loop test on the user's 116-minute recording; waiting for the user's approval before merging. Phases 0–2 are merged into `main`.
+**Phase 4** is next: WER harness against the user's corrected transcript (compare no prompt, a neutral punctuated prompt and a vocabulary prompt; VAD values; noise reduction), edge-case tests, Windows installer. Phases 0–3 are merged into `main` (Phase 3 approved on 2026-12-01).
 
 | Phase | Branch | Scope |
 |---|---|---|
