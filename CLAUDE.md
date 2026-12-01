@@ -9,7 +9,7 @@ Priorities, in order: 1) accuracy, 2) reliability, 3) GPU speed, 4) clean UI.
 
 ## Current phase
 
-**Phase 2**: editor, confidence review and exports (branch `phase-2-editor`). Built and tested, including on the user's 116-minute recording; waiting for the user's approval before merging. Phases 0 and 1 are merged into `main`.
+**Phase 3**: batch queue, history, settings, vocabulary, themes, shortcuts (branch `phase-3-queue`). Built and tested, including a vocabulary loop test on the user's 116-minute recording; waiting for the user's approval before merging. Phases 0–2 are merged into `main`.
 
 | Phase | Branch | Scope |
 |---|---|---|
@@ -27,7 +27,8 @@ Angular UI (sandboxed renderer, no Node)
    | window.api: small typed preload (contextBridge)
    v
 Electron main: validates every IPC call
-   +- Job queue: one job at a time; cancel and retry; survives a crash
+   +- Settings (settings.json): default model, vocabulary, VAD, noise reduction, export folder, theme
+   +- Job queue (queue.json): one job at a time; cancel and retry; survives a crash
    |    +- ffprobe: streams and duration
    |    +- ffmpeg: job\audio.wav (16 kHz, mono, s16le) [+ optional afftdn]
    |    +- TranscriptionEngine (interface) -> WhisperCppEngine
@@ -35,7 +36,7 @@ Electron main: validates every IPC call
    |         stderr -> progress, device check, errors; -ojf JSON -> raw.json
    +- GPU monitor: nvidia-smi -lms 500 -> VRAM now and peak
    +- Model manager: Hugging Face at a pinned revision -> SHA-256 check
-   +- Store in %LOCALAPPDATA%\local-transcriber: raw output, edits, history, autosave
+   +- Store in %LOCALAPPDATA%\local-transcriber: raw output, edits, history, autosave, settings, queue
 ```
 
 ## Pinned stack
@@ -80,7 +81,28 @@ Electron main: validates every IPC call
 - **Smoke screenshots:** Windows does not repaint a covered window or a locked screen, so `capturePage` can return a stale frame. The smoke test therefore reports the page's DOM state, which is the real check. It once showed "Reading the file 0%" while the DOM already held the finished editor.
 - **Autosave:** every committed change is saved at once, in order (one save in flight, the newest queued). Text being typed is saved after 1 s. Exports wait for pending saves.
 - **Downloads:** the Wi-Fi here stalls and drops. The large-v3 download was interrupted twice and resumed correctly, and its SHA-256 matched.
-- **Word confidence:** punctuation tokens can lower a word's confidence (`you,` p=0.35 came from the comma). Decide how to treat punctuation when building the Phase 2 highlighting.
+
+## Verified behaviour (Phase 3)
+
+- **Prompt token count:** `electron/tokenizer.ts` gives the same count as whisper.cpp itself on 10 varied samples, for both models. whisper.cpp's count comes from its "initial prompt is too long (N tokens)" warning, which `-mc 2` triggers.
+  - The samples cover accents, Cyrillic, Greek, CJK, emoji, NBSP, thin space and U+2028, contractions, digits, tabs, runs of spaces, and a 170-token text.
+  - large-v3 and turbo have identical token tables (50,257 tokens).
+  - whisper.cpp's `std::regex` runs in the C locale, so only ASCII counts as letters, digits and spaces.
+- **The carried prompt reaches every window:** with `--carry-initial-prompt` and `-mc` = tokens + 1, whisper.cpp logged no truncation.
+  - An all-lowercase, unpunctuated prompt turned JFK's punctuated output into all-lowercase text, so the prompt steers style as well as spelling.
+  - The prompt gets one leading space, as in OpenAI's reference (`" " + prompt`).
+- **Vocabulary loop test** (the user's 116-minute call, large-v3, a 35-token list of terms from the call): no loops.
+  - No loop-like minute, and at most 3 identical lines in a row (baseline: 2).
+  - The 5 "repeated" flags (baseline: 1) are real repetitions by the speaker, now split into separate lines.
+  - "Angular" appears 33 times, each where the baseline had "angular": the prompt fixed the capitalization and inserted nothing.
+  - 447.6 s vs 352.7 s (+27%), with 1,448 lines vs 1,224.
+- **Punctuation without a prompt:** in the `-mc 0` baseline, 66.2% of words sit in lines with no capital letter and no punctuation (539 lines), and there are 205 fillers (um, uh).
+  - With the vocabulary prompt: 5.4% of words (50 lines) and 23 fillers.
+  - 8.4% of non-filler words differ between the two runs. Which is more accurate needs the Phase 4 WER test against the user's corrected transcript. That test should also try a neutral punctuated prompt as a possible default.
+- **Crash recovery:** killing the Electron main process during a transcription also ended whisper-cli, because libuv puts children in a job object that closes with the parent. The restarted app showed the file as interrupted. After a restart, waiting files wait for **Start**.
+- **Noise reduction:** `afftdn=tn=1` (options from the pinned build's `-h filter=afftdn`) runs, and a job with it finished on the GPU. Its effect on accuracy is not measured yet (Phase 4).
+- **Background timers:** Chromium throttles the timers of a window that is behind others to about 1 s, so the smoke test waits 2 s for the vocabulary count (300 ms debounce).
+- **PowerShell `Start-Process -ArgumentList` with an array** does not quote elements that contain spaces. A test once launched the app with `--state-dir=D:\Personal` because of this. Pass one string with explicit quotes.
 
 ## Rules
 
@@ -110,7 +132,7 @@ Electron main: validates every IPC call
 - Run one job at a time. On GPU failure or out-of-memory, show the reason. Never switch to the CPU or a smaller model without asking.
 - whisper.cpp silently continues on the CPU when GPU init fails. Require `using CUDA0 backend` in stderr, or fail the job.
 - whisper-cli on Windows receives argv in the ANSI code page. Use an ASCII-only job folder and a UTF-8 response file (`whisper-cli @args.txt`).
-- The vocabulary prompt is at most 224 tokens (223 with `--carry-initial-prompt`). Longer prompts silently keep only the last tokens, so enforce the limit in the UI.
+- The vocabulary prompt is at most 223 tokens with `--carry-initial-prompt` (224 without). Longer prompts silently keep only the last tokens, so the app counts tokens exactly (`electron/tokenizer.ts`, a port of whisper.cpp's `tokenize()`) and refuses longer ones. Re-check the count after any whisper.cpp update: `npm run bench -- --check-tokens`.
 - Never silently rewrite, summarize or delete transcript text. Raw engine output (`whisper.json`) is immutable, edits live in `edits.json` (validated, written via temp file + rename), and review flags only mark text. A damaged `edits.json` is reported, never discarded.
 - Noise reduction is optional and off by default.
 - Change defaults only after comparing settings with the WER harness.
@@ -124,16 +146,19 @@ Electron main: validates every IPC call
 | `electron/engine/` | `engine.ts`: the `TranscriptionEngine` interface. `whisper-cpp.ts`: argument builder, UTF-8 response file, log parser, `GpuPolicy` (no CPU fallback), JSON-to-words parser |
 | `electron/transcribe.ts` | One job end to end: input checks, ASCII job folder, probe, extract, free-VRAM check, engine, `result.json` |
 | `electron/ffmpeg.ts`, `electron/gpu.ts` | FFmpeg probe and extraction; nvidia-smi VRAM sampling |
-| `electron/project.ts` | Open a project (re-parses `whisper.json`), validate and atomically save edits, last-project marker |
+| `electron/project.ts` | Open a project (re-parses `whisper.json`), validate and atomically save edits, last-project marker, history list |
+| `electron/queue.ts`, `electron/settings.ts` | The persisted job queue (one at a time, cancel, retry, interrupted after a crash); settings validation and storage, vocabulary prompt text |
+| `electron/tokenizer.ts` | whisper.cpp's prompt tokenizer (GPT-2 split under the C locale, greedy longest match), reading the token table from the model file |
 | `electron/exports.ts`, `electron/media.ts` | TXT/SRT/VTT/DOCX (docx 9.16.2); `media://local/<id>/source\|audio` with Range support |
 | `shared/api.ts` | The `window.api` contract, job events, `Project` and `Edits`. The UI reaches the main process only through it. |
 | `shared/review.ts` | Review flags (repeated, invented, low confidence, looping phrase) and the low-confidence threshold |
 | `src/app/editor.*`, `src/app/transcript.ts` | The editor component, and its pure helpers (search/replace, undo history, active line, low-confidence list) |
+| `src/app/app.*`, `src/app/settings.*` | App shell (queue panel, history and shortcuts dialogs, drop area); the settings form with the live token count |
 | `scripts/setup.mjs` | Pinned FFmpeg, models (resumable, SHA-256) and the whisper.cpp CUDA build |
 | `scripts/bench.mjs`, `scripts/wer.mjs` | Command-line measurements with the app's engine; word error rate |
 | `scripts/review-staged.mjs` | Pre-commit review of staged files |
 | `vendor/`, `dist/`, `dist-electron/`, `tmp/` | Generated, gitignored |
-| `%LOCALAPPDATA%\local-transcriber\` | `models\`, `jobs\<time>\` (audio, args, log, raw JSON, result) and `app.log` |
+| `%LOCALAPPDATA%\local-transcriber\` | `models\`, `jobs\<time>\` (audio, args, log, raw JSON, result with the settings used, edits), `settings.json`, `queue.json`, `last-project.txt` and `app.log` |
 
 Conventions:
 - Pure logic goes in files that don't import `electron`, so Vitest can test it (example: `electron/security.ts`).
@@ -151,6 +176,7 @@ Conventions:
 | `npm test` | `ng test` (Vitest, jsdom), then Vitest for `electron/` and `scripts/` |
 | `npm run smoke` | Production build, launch, check renderer isolation and the preload API, screenshot to `tmp/smoke.png` |
 | `npx electron . --smoke=<png> --smoke-file=<media>` | Same, plus a real transcription started from inside the page; prints the page's DOM state |
-| `npx electron . --smoke=<png> --state-dir=<folder> [--smoke-seek=<line>]` | Opens a prepared copy of a project (`<folder>\jobs\<id>` and `last-project.txt`); optionally clicks a line, muted, to test seeking |
-| `npm run bench -- <media> [--model] [--hide-gpu]` | Engine measurements from the command line; `--cpu-check <job> --seconds N` compares GPU and CPU text |
+| `npx electron . --smoke=<png> --state-dir=<folder> [--smoke-seek=<line>]` | Opens a prepared copy of a project (`<folder>\jobs\<id>` and `last-project.txt`) or a saved queue; optionally clicks a line, muted, to test seeking |
+| `npx electron . --smoke=<png> --smoke-ui` | Drives the shortcuts, settings (live token count, dark theme) and history dialogs from the keyboard |
+| `npm run bench -- <media> [--model] [--hide-gpu] [--vocabulary "<terms>"] [--denoise]` | Engine measurements from the command line, plus review-flag counts (loop check). Jobs go to `tmp/bench-jobs`, not the app's history. `--cpu-check <job> --seconds N` compares GPU and CPU text; `--check-tokens` compares the app's token counts with whisper.cpp's |
 | `npm run review` | Check staged files before committing |
