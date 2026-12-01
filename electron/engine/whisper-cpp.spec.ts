@@ -133,7 +133,7 @@ describe('parseSegmentLine', () => {
 });
 
 describe('parseTranscript', () => {
-  it('turns tokens into words, keeping each word’s weakest token probability and skipping special tokens', () => {
+  it('turns tokens into words, keeping each word’s weakest letter-or-digit token and skipping special tokens', () => {
     const json = {
       transcription: [{
         offsets: { from: 1000, to: 3500 },
@@ -151,7 +151,8 @@ describe('parseTranscript', () => {
     };
     expect(parseTranscript(json)).toEqual([{
       start: 1, end: 3.5, text: 'Hello, world.',
-      words: [{ text: 'Hello,', p: 0.4 }, { text: 'world.', p: 0.7 }],
+      // the comma (p 0.4) and the period do not lower their words; "wor"+"ld" does
+      words: [{ text: 'Hello,', p: 0.95 }, { text: 'world.', p: 0.7 }],
     }]);
   });
 });
