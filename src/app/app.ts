@@ -1,7 +1,10 @@
 import { Component, computed, signal } from '@angular/core';
-import type { Api, AppInfo, GpuInfo, JobEvent, ModelId, TranscriptResult, VramReading } from '../../shared/api';
+import type { Api, AppInfo, GpuInfo, JobEvent, ModelId, Project, TranscriptResult, VramReading } from '../../shared/api';
+import { Editor } from './editor';
 
 const api = () => (window as unknown as { api: Api }).api;
+// invoke() wraps main-process errors as "Error invoking remote method 'job:start': Error: <reason>"
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
 type Stage = 'idle' | 'probing' | 'extracting' | 'loading' | 'transcribing' | 'done' | 'error';
 
@@ -17,6 +20,7 @@ const STAGE_LABEL: Record<Stage, string> = {
 
 @Component({
   selector: 'app-root',
+  imports: [Editor],
   templateUrl: './app.html',
   host: { '(document:dragover)': '$event.preventDefault()', '(document:drop)': 'onDrop($event)' },
 })
@@ -34,13 +38,28 @@ export class App {
   protected readonly vram = signal<VramReading | null>(null);
   protected readonly live = signal<{ start: number; end: number; text: string }[]>([]);
   protected readonly result = signal<TranscriptResult | null>(null);
+  protected readonly project = signal<Project | null>(null);
   protected readonly error = signal<string | null>(null);
   protected readonly running = computed(() => !['idle', 'done', 'error'].includes(this.stage()));
   protected readonly stageLabel = computed(() => STAGE_LABEL[this.stage()]);
+  /** With a transcript open, the file picker shrinks to one row above the editor. */
+  protected readonly compact = computed(() => this.project() !== null && !this.running());
 
   constructor() {
     void api().info().then((info) => this.info.set(info));
     api().onJobEvent((event) => this.onEvent(event));
+    // Reopen the last transcript, so a restart or crash comes back to where the user was.
+    void api().lastProject().then((id) => {
+      if (id) void this.open(id);
+    });
+  }
+
+  private async open(id: string): Promise<void> {
+    try {
+      this.project.set(await api().openProject(id));
+    } catch (err) {
+      this.error.set(message(err));
+    }
   }
 
   protected onDrop(event: DragEvent): void {
@@ -66,9 +85,7 @@ export class App {
     try {
       await api().transcribe(file, this.model());
     } catch (err) {
-      // invoke() wraps main-process errors as "Error invoking remote method 'job:start': Error: <reason>"
-      const message = err instanceof Error ? err.message : String(err);
-      this.error.set(message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''));
+      this.error.set(message(err));
       this.stage.set('error');
     }
   }
@@ -98,6 +115,7 @@ export class App {
       case 'done':
         this.result.set(event.result);
         this.stage.set('done');
+        void this.open(event.result.jobId);
         break;
       case 'error':
         this.error.set(event.reason);

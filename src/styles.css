@@ -1,3 +1,24 @@
-/* You can add global styles to this file, and also import other style files */
-
 @import 'tailwindcss';
+
+@layer components {
+  .btn {
+    @apply rounded-md border border-zinc-300 px-2 py-1 hover:bg-zinc-100 disabled:opacity-40 dark:border-zinc-700 dark:hover:bg-zinc-800;
+  }
+  .badge {
+    @apply inline-block rounded px-1.5 py-0.5 text-[11px] font-medium;
+  }
+  .low-conf {
+    @apply rounded-sm bg-amber-200 text-amber-950 dark:bg-amber-800/70 dark:text-amber-50;
+  }
+  /* Long transcripts: the browser skips layout for rows that are off screen. */
+  .seg-row {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 3.5rem;
+  }
+  .seg-active {
+    @apply bg-emerald-50 dark:bg-emerald-950/40;
+  }
+  .seg-selected {
+    @apply outline-2 -outline-offset-2 outline-sky-500;
+  }
+}

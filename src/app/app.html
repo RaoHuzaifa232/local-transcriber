@@ -14,23 +14,34 @@
   </header>
 
   <div class="flex min-h-0 flex-1">
-    <main class="flex min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-6">
+    <main class="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-hidden p-6">
       @if (error(); as err) {
         <div role="alert" class="rounded-lg border border-red-300 bg-red-50 p-4 text-sm text-red-900 dark:border-red-900 dark:bg-red-950/60 dark:text-red-100">
-          <p class="font-semibold">Transcription failed</p>
+          <div class="flex items-start justify-between gap-3">
+            <p class="font-semibold">Something went wrong</p>
+            <button type="button" class="text-xs underline" (click)="error.set(null)">Dismiss</button>
+          </div>
           <p class="mt-1 whitespace-pre-wrap break-words">{{ err }}</p>
         </div>
       }
 
-      <section aria-label="File" class="rounded-xl border-2 border-dashed border-zinc-300 p-6 text-center dark:border-zinc-700">
+      <section aria-label="File" [class]="compact()
+          ? 'flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-zinc-300 px-4 py-2 text-sm dark:border-zinc-700'
+          : 'rounded-xl border-2 border-dashed border-zinc-300 p-6 text-center dark:border-zinc-700'">
         @if (file(); as f) {
-          <p class="font-medium break-all">{{ fileName(f) }}</p>
-          <p class="mt-1 text-xs break-all text-zinc-500">{{ f }}</p>
+          <div [class]="compact() ? 'min-w-0 flex-1' : ''">
+            <p class="font-medium break-all" [title]="f">{{ fileName(f) }}</p>
+            @if (!compact()) {
+              <p class="mt-1 text-xs break-all text-zinc-500">{{ f }}</p>
+            }
+          </div>
+        } @else if (compact()) {
+          <p class="min-w-0 flex-1 text-zinc-500">Drop another file here, or choose one, to transcribe it.</p>
         } @else {
           <p class="font-medium">Drop a video or audio file here</p>
           <p class="mt-1 text-xs text-zinc-500">MP4, MKV, MOV, MP3, WAV, M4A and other common formats</p>
         }
-        <div class="mt-4 flex justify-center gap-2">
+        <div [class]="compact() ? 'flex gap-2' : 'mt-4 flex justify-center gap-2'">
           <button type="button" (click)="choose()" [disabled]="running()"
             class="rounded-lg border border-zinc-300 px-4 py-2 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800">
             Choose file…
@@ -59,25 +70,37 @@
             <div class="h-2 rounded-full bg-emerald-500 transition-[width]" [style.width.%]="percent()"></div>
           </div>
         </section>
-      }
-
-      @let segments = result()?.segments ?? live();
-      @if (segments.length) {
-        <section aria-label="Transcript" class="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
-          <h2 class="mb-3 text-sm font-semibold">Transcript @if (!result()) { <span class="font-normal text-zinc-500">(live)</span> }</h2>
-          <ol class="space-y-2 leading-relaxed">
-            @for (s of segments; track $index) {
-              <li class="flex gap-3">
-                <span class="w-14 shrink-0 pt-0.5 font-mono text-xs text-zinc-500">{{ time(s.start) }}</span>
-                <span>{{ s.text }}</span>
-              </li>
-            }
-          </ol>
-        </section>
+        @if (live().length) {
+          <section aria-label="Live transcript" class="min-h-0 flex-1 overflow-y-auto rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+            <h2 class="mb-3 text-sm font-semibold">Transcript <span class="font-normal text-zinc-500">(live)</span></h2>
+            <ol class="space-y-2 leading-relaxed">
+              @for (s of live(); track $index) {
+                <li class="flex gap-3">
+                  <span class="w-14 shrink-0 pt-0.5 font-mono text-xs text-zinc-500">{{ time(s.start) }}</span>
+                  <span>{{ s.text }}</span>
+                </li>
+              }
+            </ol>
+          </section>
+        }
+      } @else if (project(); as p) {
+        <app-editor [project]="p" />
       }
     </main>
 
     <aside class="w-80 shrink-0 space-y-6 overflow-y-auto border-l border-zinc-200 p-6 text-sm dark:border-zinc-800">
+      @if (project(); as p) {
+        <section>
+          <h2 class="text-xs font-semibold tracking-wide text-zinc-500 uppercase">Transcript</h2>
+          <p class="mt-2 font-medium break-all" [title]="p.file">{{ fileName(p.file) }}</p>
+          <dl class="mt-1 grid grid-cols-[1fr_auto] gap-y-1 tabular-nums">
+            <dt class="text-zinc-500">Length</dt><dd>{{ time(p.durationSec) }}</dd>
+            <dt class="text-zinc-500">Lines</dt><dd>{{ p.segments.length }}</dd>
+            <dt class="text-zinc-500">Model</dt><dd class="font-mono">{{ p.model }}</dd>
+          </dl>
+        </section>
+      }
+
       <section>
         <h2 class="text-xs font-semibold tracking-wide text-zinc-500 uppercase">GPU</h2>
         @if (gpu(); as g) {

@@ -1,0 +1,85 @@
+<div class="overflow-hidden rounded-xl border border-zinc-200 bg-black dark:border-zinc-800">
+  @if (project().hasVideo && !audioFallback()) {
+    <video #player [src]="mediaSrc()" controls preload="metadata" class="max-h-[30vh] w-full" (timeupdate)="onTime()" (error)="onMediaError()"></video>
+  } @else {
+    <audio #player [src]="mediaSrc()" controls preload="metadata" class="w-full" (timeupdate)="onTime()"></audio>
+  }
+</div>
+
+<div class="flex flex-wrap items-center gap-2 text-sm" role="toolbar" aria-label="Transcript tools">
+  <input id="find" type="search" placeholder="Find (Ctrl+F)" aria-label="Find" [value]="query()"
+    (input)="setQuery($any($event.target).value)" (keydown.enter)="nextMatch($any($event).shiftKey ? -1 : 1)"
+    class="w-44 rounded-md border border-zinc-300 bg-white px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900" />
+  <span class="w-14 tabular-nums text-zinc-500" aria-live="polite">{{ query() ? (matches().length ? (matchIndex() + 1 || '–') + '/' + matches().length : 'none') : '' }}</span>
+  <input type="text" placeholder="Replace with" aria-label="Replace with" [value]="replacement()"
+    (input)="replacement.set($any($event.target).value)"
+    class="w-36 rounded-md border border-zinc-300 bg-white px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900" />
+  <button type="button" class="btn" (click)="replaceOne()" [disabled]="!matches().length">Replace</button>
+  <button type="button" class="btn" (click)="replaceEvery()" [disabled]="!matches().length">Replace all</button>
+
+  <span class="mx-1 h-5 w-px bg-zinc-300 dark:bg-zinc-700" aria-hidden="true"></span>
+  <button type="button" class="btn" (click)="undo()" [disabled]="!canUndo()" title="Undo (Ctrl+Z)">Undo</button>
+  <button type="button" class="btn" (click)="redo()" [disabled]="!canRedo()" title="Redo (Ctrl+Y)">Redo</button>
+
+  <span class="mx-1 h-5 w-px bg-zinc-300 dark:bg-zinc-700" aria-hidden="true"></span>
+  <button type="button" class="btn" (click)="nextLow(-1)" [disabled]="!lowLines().length" title="Previous low-confidence line (Shift+F8)" aria-label="Previous low-confidence line">‹</button>
+  <span class="tabular-nums">{{ lowLines().length }} low-confidence</span>
+  <button type="button" class="btn" (click)="nextLow(1)" [disabled]="!lowLines().length" title="Next low-confidence line (F8)" aria-label="Next low-confidence line">›</button>
+  <button type="button" class="btn" (click)="nextFlag(-1)" [disabled]="!flags().length" title="Previous flag (Shift+F9)" aria-label="Previous flagged line">‹</button>
+  <span class="tabular-nums">{{ flags().length }} flags</span>
+  <button type="button" class="btn" (click)="nextFlag(1)" [disabled]="!flags().length" title="Next flag (F9)" aria-label="Next flagged line">›</button>
+  <label class="ml-1 flex items-center gap-1 text-zinc-600 dark:text-zinc-400">
+    <input type="checkbox" [checked]="follow()" (change)="follow.set(!follow())" /> Follow playback
+  </label>
+
+  <span class="ml-auto text-zinc-500">Export</span>
+  @for (f of formats; track f) {
+    <button type="button" class="btn" (click)="exportAs(f)">{{ f.toUpperCase() }}</button>
+  }
+</div>
+<p class="-mt-1 min-h-4 text-xs text-zinc-500" aria-live="polite">{{ status() }}</p>
+
+<ol class="min-h-0 flex-1 divide-y divide-zinc-100 overflow-y-auto rounded-xl border border-zinc-200 bg-white dark:divide-zinc-800/70 dark:border-zinc-800 dark:bg-zinc-900" aria-label="Transcript">
+  @for (s of segments(); track $index; let i = $index) {
+    <li [id]="'seg-' + i" class="seg-row flex gap-3 px-3 py-2" [class.seg-active]="i === active()" [class.seg-selected]="i === selected()">
+      <button type="button" (click)="play(i)" class="w-14 shrink-0 pt-0.5 text-left font-mono text-xs text-sky-700 hover:underline dark:text-sky-400"
+        [attr.aria-label]="'Play from ' + time(s.start)">{{ time(s.start) }}</button>
+      <div class="min-w-0 flex-1">
+        @if (editing() === i) {
+          <textarea [id]="'edit-' + i" rows="2" aria-label="Edit line" [value]="draft()"
+            (input)="onDraft($any($event.target).value)" (keydown)="onEditKey($event)" (blur)="commitEdit()"
+            class="w-full rounded-md border border-sky-400 bg-white p-1.5 leading-relaxed dark:bg-zinc-950"></textarea>
+          <p class="text-[11px] text-zinc-500">Enter saves · Esc cancels · leave empty to remove the line from exports</p>
+        } @else {
+          <p class="cursor-text leading-relaxed" tabindex="0" title="Double-click or press Enter to edit"
+            (click)="selected.set(i)" (dblclick)="startEdit(i)" (keydown.enter)="startEdit(i)">
+            @if (query() && hasMatch(i)) {
+              @for (part of parts(i); track $index) {
+                @if (part.mark) { <mark class="rounded-sm bg-yellow-300 text-black">{{ part.text }}</mark> } @else { {{ part.text }} }
+              }
+            } @else if (isEdited(i)) {
+              @if (textOf(i)) { {{ textOf(i) }} } @else { <span class="italic text-zinc-400">(removed from exports)</span> }
+            } @else if (s.words.length) {
+              @for (w of s.words; track $index) {
+                <span [class.low-conf]="w.p < threshold" [attr.title]="w.p < threshold ? 'Confidence ' + pct(w.p) : null">{{ w.text }}</span>{{ ' ' }}
+              }
+            } @else {
+              {{ s.text }}
+            }
+          </p>
+          <div class="mt-0.5 flex flex-wrap items-center gap-1">
+            @if (isEdited(i)) {
+              <span class="badge bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200" [title]="'Original: ' + s.text">edited</span>
+            }
+            @for (f of flagsBySegment().get(i) ?? []; track f.kind) {
+              <span class="badge bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200" [title]="f.reason">{{ flagLabel[f.kind] }}</span>
+            }
+            @if (flagsBySegment().has(i)) {
+              <button type="button" class="text-[11px] text-zinc-500 underline" (click)="dismiss(i)">Dismiss</button>
+            }
+          </div>
+        }
+      </div>
+    </li>
+  }
+</ol>
