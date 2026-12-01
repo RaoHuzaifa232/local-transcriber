@@ -14,17 +14,19 @@ const RENDERER_ROOT = path.join(__dirname, '..', '..', 'dist', 'local-transcribe
 // ponytail: development layout (repo vendor/ folder); the Phase 4 installer moves these into resources/.
 const VENDOR = path.join(__dirname, '..', '..', 'vendor');
 const DATA = path.join(process.env['LOCALAPPDATA'] ?? app.getPath('appData'), 'local-transcriber');
+const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+const smokeOut = arg('smoke');
+const smokeFile = arg('smoke-file');
+// Jobs, app.log and the last-project marker. Smoke tests use their own folder so they never touch the user's
+// history; --state-dir lets a test open a prepared copy of a real project.
+const STATE = arg('state-dir') ?? (smokeOut ? path.join(app.getPath('temp'), 'local-transcriber-smoke') : DATA);
 const tools: Tools = {
   ffmpeg: path.join(VENDOR, 'ffmpeg', 'ffmpeg.exe'),
   ffprobe: path.join(VENDOR, 'ffmpeg', 'ffprobe.exe'),
   modelsDir: path.join(DATA, 'models'),
-  jobsDir: path.join(DATA, 'jobs'),
+  jobsDir: path.join(STATE, 'jobs'),
   engine: new WhisperCppEngine(path.join(VENDOR, 'whisper', 'native', 'whisper-cli.exe')),
 };
-
-const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
-const smokeOut = arg('smoke');
-const smokeFile = arg('smoke-file');
 const rendererReady = Promise.withResolvers<void>();
 const jobFinished = Promise.withResolvers<void>();
 let jobOutcome = 'not started';
@@ -41,8 +43,8 @@ app.on('second-instance', () => {
 });
 /** Local diagnostics only: job starts, rejections and outcomes, so failures shown in the UI can be traced later. */
 const appLog = (line: string) => {
-  void mkdir(DATA, { recursive: true })
-    .then(() => appendFile(path.join(DATA, 'app.log'), `${new Date().toISOString()} ${line}\n`))
+  void mkdir(STATE, { recursive: true })
+    .then(() => appendFile(path.join(STATE, 'app.log'), `${new Date().toISOString()} ${line}\n`))
     .catch(() => {});
 };
 
@@ -137,7 +139,7 @@ void app.whenReady().then(() => {
       if (e.type === 'done') {
         jobOutcome = 'done';
         appLog(`job done: ${mediaPath} -> ${e.result.jobDir}`);
-        void rememberProject(DATA, e.result.jobId).catch(() => {});
+        void rememberProject(STATE, e.result.jobId).catch(() => {});
       }
       if (e.type === 'done' || e.type === 'error') jobFinished.resolve();
     };
@@ -155,13 +157,13 @@ void app.whenReady().then(() => {
   ipcMain.handle('project:open', async (event, id: unknown) => {
     assertTrustedSender(event);
     const project = await openProject(tools.jobsDir, validateJobId(id));
-    await rememberProject(DATA, project.id);
+    await rememberProject(STATE, project.id);
     return project;
   });
 
   ipcMain.handle('project:last', (event) => {
     assertTrustedSender(event);
-    return lastProject(DATA, tools.jobsDir);
+    return lastProject(STATE, tools.jobsDir);
   });
 
   ipcMain.handle('project:save', (event, id: unknown, edits: unknown) => {
@@ -230,7 +232,7 @@ async function runSmokeTest(win: BrowserWindow, out: string): Promise<void> {
   }, ms);
   let timeout = failAfter(20_000, 'the UI did not call window.api within 20 s');
   await rendererReady.promise;
-  await new Promise((resolve) => setTimeout(resolve, 500)); // let Angular render the reply
+  await new Promise((resolve) => setTimeout(resolve, 1500)); // let Angular render, including a reopened project
   const isolation: string = await win.webContents.executeJavaScript(
     'JSON.stringify({ require: typeof require, process: typeof process, api: Object.keys(window.api) })',
   );
@@ -246,6 +248,27 @@ async function runSmokeTest(win: BrowserWindow, out: string): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 1000)); // let the result render
     console.log(`smoke: job ${jobOutcome}`);
   }
+  // --smoke-seek=<line>: click that line's timestamp (player muted) to prove click-to-play seeks in the media.
+  const seekLine = Number(arg('smoke-seek'));
+  if (Number.isInteger(seekLine)) {
+    await win.webContents.executeJavaScript(`(() => {
+      const media = document.querySelector('video, audio');
+      if (media) media.muted = true;
+      document.querySelector('#seg-${seekLine} button')?.click();
+    })()`);
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+  }
+  // What the page actually shows: a screenshot of a covered or locked-screen window can be a stale frame.
+  const page: string = await win.webContents.executeJavaScript(`JSON.stringify({
+    editor: !!document.querySelector('app-editor'),
+    lines: document.querySelectorAll('li[id^="seg-"]').length,
+    progress: document.querySelector('[aria-live="polite"] .font-medium')?.textContent?.trim() ?? null,
+    alert: document.querySelector('[role="alert"]')?.textContent?.replace(/\\s+/g, ' ').trim() ?? null,
+    counts: [...document.querySelectorAll('[role="toolbar"] span.tabular-nums')].map((s) => s.textContent.trim()).filter(Boolean),
+    media: (() => { const m = document.querySelector('video, audio'); return m && { tag: m.tagName, readyState: m.readyState, duration: Math.round(m.duration || 0), error: m.error?.code ?? null, at: Math.round(m.currentTime * 10) / 10, playing: !m.paused }; })(),
+    activeLine: document.querySelector('.seg-active')?.id ?? null,
+  })`);
+  console.log(`smoke: page ${page}`);
   await mkdir(path.dirname(path.resolve(out)), { recursive: true });
   await writeFile(out, (await win.webContents.capturePage()).toPNG());
   clearTimeout(timeout);
