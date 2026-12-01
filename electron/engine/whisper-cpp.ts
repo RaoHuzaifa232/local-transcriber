@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 import type { GpuInfo, Segment, Word } from '../../shared/api';
 import type { EngineHooks, EngineRequest, EngineResult, TranscriptionEngine } from './engine';
 
-/** Decoding settings. Every flag below is listed in whisper-cli v1.9.6 --help (vendor/whisper/<variant>/help.txt). */
+/** Decoding settings. Every flag below is listed in whisper-cli v1.9.6 --help (vendor/whisper/native/help.txt). */
 export const SETTINGS = {
   beamSize: 5,
   bestOf: 5,
@@ -14,16 +14,17 @@ export const SETTINGS = {
   // No previous-text context (-mc 0), approved by the user on 2026-12-01. With context, each 30 s window is
   // conditioned on the text before it, and on a 116-minute call one sentence repeated for 16+ minutes:
   // whisper.cpp's loop check (entropy of the last 32 tokens < 2.4) misses sentence-length loops. Without it,
-  // the same 116 minutes had no loop-like minute and decoded faster. Phase 3's vocabulary prompt must stay
-  // static per window (--carry-initial-prompt with -mc = prompt tokens + 1), never the rolling text.
+  // the same 116 minutes had no loop-like minute and decoded faster.
   maxContext: 0,
-  // Silero VAD, gentler than whisper.cpp's defaults (0.5 / 250 / 100 / 30 / 0.1) so quiet speech is kept.
-  // ponytail: first guess; the Phase 4 WER comparison decides the final values.
-  vad: { threshold: 0.35, minSpeechMs: 100, minSilenceMs: 500, speechPadMs: 200, samplesOverlap: 0.1 },
+  vadSamplesOverlap: 0.1,
 };
 
 export function buildArgs(req: EngineRequest, outBase: string): string[] {
-  const v = SETTINGS.vad;
+  const v = req.vad;
+  // A vocabulary prompt is carried unchanged into every window (--carry-initial-prompt). whisper.cpp fills the
+  // rest of the -mc budget with the previous window's text, so -mc = prompt tokens + 1 (its <|startofprev|> marker)
+  // leaves room for the prompt and nothing else (whisper.cpp v1.9.6, whisper_full_with_state).
+  const prompt = req.prompt ? ['--prompt', req.prompt.text, '--carry-initial-prompt'] : [];
   return [
     '-m', req.model,
     '-f', req.audioWav,
@@ -32,14 +33,15 @@ export function buildArgs(req: EngineRequest, outBase: string): string[] {
     '-bo', String(SETTINGS.bestOf),
     '-tp', String(SETTINGS.temperature),
     '-tpi', String(SETTINGS.temperatureInc),
-    '-mc', String(SETTINGS.maxContext),
+    '-mc', String(req.prompt ? req.prompt.tokens + 1 : SETTINGS.maxContext),
+    ...prompt,
     '--vad',
     '-vm', req.vadModel,
     '-vt', String(v.threshold),
     '-vspd', String(v.minSpeechMs),
     '-vsd', String(v.minSilenceMs),
     '-vp', String(v.speechPadMs),
-    '-vo', String(v.samplesOverlap),
+    '-vo', String(SETTINGS.vadSamplesOverlap),
     '-dev', '0',
     '-pp',
     '-ojf',

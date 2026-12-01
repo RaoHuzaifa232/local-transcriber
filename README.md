@@ -8,12 +8,14 @@ Priorities, in order: accuracy, reliability, GPU speed, clean UI.
 
 ## Status
 
-**Phase 2, editor and exports: built and tested, awaiting review** on branch `phase-2-editor`.
+**Phase 3, queue, history and settings: built and tested, awaiting review** on branch `phase-3-queue`.
 
-- The app transcribes one file at a time on the GPU: a 116-minute call takes 5.9 minutes with large-v3 (19.8x real time), with no repetition loops.
-- The transcript opens in an editor synced to the video. You can review low-confidence words and flagged lines, edit, find and replace, undo, and export to TXT, SRT, VTT or DOCX.
+- Drop several files and they are transcribed one at a time on the GPU, with progress, cancel and retry. The queue survives a crash or restart. A 116-minute call takes about 6 minutes with large-v3 (about 20x real time), with no repetition loops.
+- Each transcript opens in an editor synced to the video. You can review low-confidence words and flagged lines, edit, find and replace, undo, and export to TXT, SRT, VTT or DOCX. Past transcripts are in **History**.
+- **Settings**: default model, a vocabulary of names and terms (with whisper.cpp's exact token count), voice detection, optional noise reduction, export folder, and light or dark theme.
+- Known: without a vocabulary, about two-thirds of the words in the 116-minute call came out in lowercase without punctuation. With a vocabulary of terms from the call, that dropped to 5%, with no loops, but the job took 27% longer. Phase 4 measures which settings are more accurate before any default changes.
 
-The batch queue, history, settings and the installer come in Phases 3–4. The phase plan is in [CLAUDE.md](CLAUDE.md).
+Accuracy measurement against your own corrected transcript (WER), edge-case tests and the installer come in Phase 4. The phase plan is in [CLAUDE.md](CLAUDE.md).
 
 ## Requirements
 
@@ -71,13 +73,15 @@ npm start
 
 This builds the UI and the main process in development mode, then opens the app.
 
-1. Drop a video or audio file on the window, or click **Choose file…**.
-2. Pick **Accurate** (large-v3) or **Fast** (large-v3-turbo).
-3. Click **Transcribe**.
+1. Pick **Accurate** (large-v3) or **Fast** (large-v3-turbo) at the top. This is the model for files you add next.
+2. Drop video or audio files anywhere on the window, or click **Choose files…** (Ctrl+O).
 
-The right panel shows the GPU that whisper.cpp reports, video memory (in use, before the job, peak) and, at the end, the measured timings.
+Files join the **Queue** on the right and run one at a time. Each shows its progress. **Cancel** stops it, **Retry** runs a failed or cancelled file again, **Open** shows a finished transcript, and **Remove** takes it off the list.
 
-When a job finishes, its transcript opens in the editor. The last transcript reopens when the app starts again, including after a crash.
+- If the app closes or crashes during a job, that file comes back as **Interrupted**: click **Retry**. Files that were still waiting wait for you to click **Start**, so the GPU is never busy unexpectedly on launch.
+- A finished transcript opens by itself only when no other transcript is open, so a batch never pulls you away from your work.
+- The right panel also shows the GPU that whisper.cpp reports, video memory (in use, before the job, peak) and the last job's timings.
+- The last transcript reopens when the app starts again, including after a crash. **History** (Ctrl+H) lists every finished transcript. **Remove…** moves one to the Recycle Bin; your original media file is not touched.
 
 | To do this | Do this |
 |---|---|
@@ -91,13 +95,28 @@ When a job finishes, its transcript opens in the editor. The last transcript reo
 
 Every change is saved at once, and text you are still typing is saved after a one-second pause. The engine's raw output is never modified: edits live in their own file. If a video format cannot play, the player uses the audio the app extracted.
 
+Press **F1** for all keyboard shortcuts.
+
+**Settings** (Ctrl+,) apply to files that start after you save:
+
+| Setting | What it does |
+|---|---|
+| Model for new files | Accurate (large-v3, default) or Fast (large-v3-turbo) |
+| Vocabulary | Names, terms and spellings, for example "Siobhan, Kubernetes, PostgreSQL". whisper.cpp reads them before every 30-second window. The box shows the exact token count. whisper.cpp keeps at most 223 tokens and would silently drop the start of a longer prompt, so the app refuses one. A prompt also steers style (an all-lowercase prompt gave all-lowercase text), so keep it to plain terms. |
+| Voice detection | Silero VAD threshold, shortest speech, shortest pause and padding. The defaults are set to keep quiet speech. |
+| Reduce background noise | FFmpeg's afftdn filter before transcription. Off by default, because it can also weaken quiet speech. |
+| Export folder | Where the export dialog starts; by default next to the original file |
+| Theme | System, light or dark |
+
 Where the app keeps its data (`%LOCALAPPDATA%\local-transcriber`):
 
 | Path | Contents |
 |---|---|
 | `models\` | Downloaded models |
-| `jobs\<time>\` | `audio.wav` (16 kHz mono), `whisper-args.txt`, `whisper.log`, `whisper.json` (raw engine output, never modified), `result.json` (measurements) and `edits.json` (your edits and dismissed flags) |
-| `app.log` | Every job's start, rejection and outcome, and every export, with the reason |
+| `jobs\<time>\` | `audio.wav` (16 kHz mono), `whisper-args.txt`, `whisper.log`, `whisper.json` (raw engine output, never modified), `result.json` (measurements and the settings used) and `edits.json` (your edits and dismissed flags) |
+| `settings.json` | Your settings |
+| `queue.json` | The queue, so it survives a restart or crash |
+| `app.log` | Every job's start, rejection and outcome, every export and settings change, with the reason |
 | `last-project.txt` | The transcript to reopen on start |
 
 If other programs hold too much video memory, a job will not start, and the app says how much is free and how much the model needs. Windows would otherwise move GPU memory into system RAM and slow the job down several times.
@@ -113,8 +132,12 @@ npm run smoke
 - `npm run smoke` makes a production build and opens the app. It checks that the UI has no Node access and can reach the preload API, saves a screenshot to `tmp/smoke.png`, then exits with code 0 on success.
 - Smoke runs use their own data folder in `%TEMP%\local-transcriber-smoke`, so they never touch your history. They print what the page really shows (editor, line count, toolbar counts, media state), because a screenshot of a covered window can be stale. All of these need a build first (`npm run build`):
   - `npx electron . --smoke=tmp/out.png --smoke-file=<media>` starts a transcription from inside the page and checks that the editor opens.
-  - `--state-dir=<folder>` opens a prepared copy of a project. `--smoke-seek=<line>` clicks that line, with the player muted, to check click-to-play seeking.
-- `npm run bench -- <media> [--model large-v3|large-v3-turbo] [--hide-gpu]` runs the app's engine from the command line and prints the measurements and the CUDA lines from the log. `--hide-gpu` must make the job fail, never fall back to the CPU. `npm run bench -- --cpu-check <job folder> --seconds 60` compares GPU and CPU text on the same clip.
+  - `--state-dir=<folder>` opens a prepared copy of a project or a saved queue. `--smoke-seek=<line>` clicks that line, with the player muted, to check click-to-play seeking.
+  - `--smoke-ui` opens the shortcuts, settings and history dialogs from the keyboard, types a vocabulary to check the live token count, and switches to the dark theme. With `--smoke-file`, it also removes that run's transcript from the history, which moves the temporary job folder (about 0.4 MB for the JFK clip) to the Recycle Bin.
+- `npm run bench -- <media> [--model large-v3|large-v3-turbo] [--hide-gpu] [--vocabulary "<terms>"] [--denoise]` runs the app's engine from the command line. It prints the measurements, the review-flag counts (a loop check for a vocabulary prompt) and the CUDA lines from the log. Its jobs go to `tmp/bench-jobs`, not your history.
+  - `--hide-gpu` must make the job fail, never fall back to the CPU.
+  - `npm run bench -- --cpu-check <job folder> --seconds 60` compares GPU and CPU text on the same clip.
+  - `npm run bench -- --check-tokens` compares the app's prompt token counts with whisper.cpp's own count on sample texts. Run it after updating whisper.cpp.
 - `npm run review` checks staged files for large files, secrets and personal data before a commit.
 
 ## Package (*planned, Phase 4*)

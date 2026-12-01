@@ -1,0 +1,104 @@
+<form class="flex max-h-[85vh] flex-col" (submit)="$event.preventDefault(); save()">
+  <header class="border-b border-zinc-200 px-6 py-4 dark:border-zinc-800">
+    <h2 class="text-base font-semibold">Settings</h2>
+    <p class="text-xs text-zinc-500">Changes apply to files that start after you save.</p>
+  </header>
+
+  <div class="space-y-6 overflow-y-auto px-6 py-4 text-sm">
+    <fieldset>
+      <legend class="font-medium">Model for new files</legend>
+      <div class="mt-2 flex gap-4">
+        <label class="flex items-center gap-2">
+          <input type="radio" name="model" [checked]="draft().model === 'large-v3'" (change)="set('model', 'large-v3')" />
+          Accurate <span class="font-mono text-xs text-zinc-500">large-v3</span>
+        </label>
+        <label class="flex items-center gap-2">
+          <input type="radio" name="model" [checked]="draft().model === 'large-v3-turbo'" (change)="set('model', 'large-v3-turbo')" />
+          Fast <span class="font-mono text-xs text-zinc-500">large-v3-turbo</span>
+        </label>
+      </div>
+    </fieldset>
+
+    <div>
+      <label for="vocabulary" class="font-medium">Vocabulary</label>
+      <p class="text-xs text-zinc-500">
+        Names, terms and spellings the speakers use, for example "Siobhan, Kubernetes, PostgreSQL". whisper.cpp reads them
+        before every 30-second window. Line breaks become spaces.
+      </p>
+      <textarea id="vocabulary" rows="4" class="mt-2 w-full rounded-md border border-zinc-300 bg-white p-2 dark:border-zinc-700 dark:bg-zinc-950"
+        [value]="draft().vocabulary" (input)="set('vocabulary', $any($event.target).value)"></textarea>
+      <p class="mt-1 text-xs tabular-nums" [class]="(tokens() ?? 0) > limit ? 'font-medium text-red-700 dark:text-red-400' : 'text-zinc-500'">
+        @if (countError(); as err) {
+          <span class="text-red-700 dark:text-red-400">Cannot count tokens: {{ err }}</span>
+        } @else if (tokens() !== null) {
+          {{ tokens() }} / {{ limit }} tokens
+          @if ((tokens() ?? 0) > limit) { — too long: whisper.cpp would silently drop the start. }
+        }
+      </p>
+    </div>
+
+    <fieldset>
+      <legend class="font-medium">Voice detection (Silero VAD)</legend>
+      <p class="text-xs text-zinc-500">A lower threshold and more padding keep quieter speech; check changes with the accuracy test.</p>
+      <div class="mt-2 grid grid-cols-2 gap-3">
+        <label class="flex flex-col gap-1 text-xs">Speech threshold (0.05–0.95)
+          <input type="number" min="0.05" max="0.95" step="0.05" class="rounded-md border border-zinc-300 bg-white px-2 py-1 text-sm dark:border-zinc-700 dark:bg-zinc-950"
+            [value]="draft().vad.threshold" (change)="setVad('threshold', $any($event.target).value)" />
+        </label>
+        <label class="flex flex-col gap-1 text-xs">Shortest speech (ms)
+          <input type="number" min="0" max="5000" step="50" class="rounded-md border border-zinc-300 bg-white px-2 py-1 text-sm dark:border-zinc-700 dark:bg-zinc-950"
+            [value]="draft().vad.minSpeechMs" (change)="setVad('minSpeechMs', $any($event.target).value)" />
+        </label>
+        <label class="flex flex-col gap-1 text-xs">Shortest pause that splits speech (ms)
+          <input type="number" min="0" max="5000" step="50" class="rounded-md border border-zinc-300 bg-white px-2 py-1 text-sm dark:border-zinc-700 dark:bg-zinc-950"
+            [value]="draft().vad.minSilenceMs" (change)="setVad('minSilenceMs', $any($event.target).value)" />
+        </label>
+        <label class="flex flex-col gap-1 text-xs">Padding around speech (ms)
+          <input type="number" min="0" max="2000" step="50" class="rounded-md border border-zinc-300 bg-white px-2 py-1 text-sm dark:border-zinc-700 dark:bg-zinc-950"
+            [value]="draft().vad.speechPadMs" (change)="setVad('speechPadMs', $any($event.target).value)" />
+        </label>
+      </div>
+      <button type="button" class="btn mt-2 text-xs" (click)="set('vad', defaults.vad)">Reset to defaults</button>
+    </fieldset>
+
+    <div>
+      <label class="flex items-center gap-2 font-medium">
+        <input type="checkbox" [checked]="draft().noiseReduction" (change)="set('noiseReduction', $any($event.target).checked)" />
+        Reduce background noise first
+      </label>
+      <p class="text-xs text-zinc-500">FFmpeg's afftdn filter. Off by default: it can also weaken quiet speech, so compare on your own recordings.</p>
+    </div>
+
+    <div>
+      <p class="font-medium">Export folder</p>
+      <p class="mt-1 break-all text-xs" [class]="draft().exportFolder ? '' : 'text-zinc-500'">{{ draft().exportFolder ?? 'Next to the original file' }}</p>
+      <div class="mt-2 flex gap-2">
+        <button type="button" class="btn text-xs" (click)="chooseFolder()">Choose…</button>
+        @if (draft().exportFolder) {
+          <button type="button" class="btn text-xs" (click)="set('exportFolder', null)">Use the original file's folder</button>
+        }
+      </div>
+    </div>
+
+    <fieldset>
+      <legend class="font-medium">Theme</legend>
+      <div class="mt-2 flex gap-4">
+        @for (t of ['system', 'light', 'dark']; track t) {
+          <label class="flex items-center gap-2 capitalize">
+            <input type="radio" name="theme" [checked]="draft().theme === t" (change)="set('theme', $any(t))" /> {{ t }}
+          </label>
+        }
+      </div>
+    </fieldset>
+
+    @if (error(); as err) {
+      <p role="alert" class="rounded-md border border-red-300 bg-red-50 p-2 text-red-900 dark:border-red-900 dark:bg-red-950/60 dark:text-red-100">{{ err }}</p>
+    }
+  </div>
+
+  <footer class="flex justify-end gap-2 border-t border-zinc-200 px-6 py-3 dark:border-zinc-800">
+    <button type="button" class="btn px-4 py-1.5" (click)="cancelled.emit()">Cancel</button>
+    <button type="submit" [disabled]="saving() || (tokens() ?? 0) > limit"
+      class="rounded-md bg-emerald-600 px-4 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-50">Save</button>
+  </footer>
+</form>

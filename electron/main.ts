@@ -1,14 +1,18 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, session, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, protocol, session, shell, type IpcMainInvokeEvent } from 'electron';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { AppInfo, ExportFormat, JobEvent } from '../shared/api';
+import { DEFAULT_SETTINGS, type AppInfo, type ExportFormat, type JobEvent, type QueueItem, type Settings } from '../shared/api';
 import { WhisperCppEngine } from './engine/whisper-cpp';
 import { EXPORT_FORMATS, exportLines, renderExport } from './exports';
 import { serveFile } from './media';
-import { lastProject, openProject, rememberProject, saveEdits, validateJobId } from './project';
+import { lastProject, listHistory, openProject, rememberProject, saveEdits, validateJobId } from './project';
+import { Queue, writeQueueFile } from './queue';
 import { APP_ORIGIN, isTrustedUrl, resolveAppFile } from './security';
-import { MEDIA_EXTENSIONS, transcribe, validateMediaPath, validateModel, type Tools } from './transcribe';
+import { loadSettings, promptText, saveSettings, validateSettings } from './settings';
+import { countTokens, loadVocab } from './tokenizer';
+import { MEDIA_EXTENSIONS, MODEL_FILES, transcribe, validateMediaPath, type JobOptions, type Tools } from './transcribe';
 
 const RENDERER_ROOT = path.join(__dirname, '..', '..', 'dist', 'local-transcriber', 'browser');
 // ponytail: development layout (repo vendor/ folder); the Phase 4 installer moves these into resources/.
@@ -17,9 +21,10 @@ const DATA = path.join(process.env['LOCALAPPDATA'] ?? app.getPath('appData'), 'l
 const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
 const smokeOut = arg('smoke');
 const smokeFile = arg('smoke-file');
-// Jobs, app.log and the last-project marker. Smoke tests use their own folder so they never touch the user's
-// history; --state-dir lets a test open a prepared copy of a real project.
+// Jobs, settings, the queue, app.log and the last-project marker. Smoke tests use their own folder, emptied at the
+// start of each run, so they never touch the user's data; --state-dir lets a test open a prepared copy of a project.
 const STATE = arg('state-dir') ?? (smokeOut ? path.join(app.getPath('temp'), 'local-transcriber-smoke') : DATA);
+if (smokeOut && !arg('state-dir')) rmSync(STATE, { recursive: true, force: true });
 const tools: Tools = {
   ffmpeg: path.join(VENDOR, 'ffmpeg', 'ffmpeg.exe'),
   ffprobe: path.join(VENDOR, 'ffmpeg', 'ffprobe.exe'),
@@ -27,10 +32,22 @@ const tools: Tools = {
   jobsDir: path.join(STATE, 'jobs'),
   engine: new WhisperCppEngine(path.join(VENDOR, 'whisper', 'native', 'whisper-cli.exe')),
 };
+const SETTINGS_FILE = path.join(STATE, 'settings.json');
+const QUEUE_FILE = path.join(STATE, 'queue.json');
 const rendererReady = Promise.withResolvers<void>();
 const jobFinished = Promise.withResolvers<void>();
 let jobOutcome = 'not started';
-let runningJob: AbortController | null = null; // one job at a time keeps VRAM free for it
+let settings: Settings = structuredClone(DEFAULT_SETTINGS);
+let vocab: Set<string> | null = null;
+const send = (channel: string, payload: unknown) => BrowserWindow.getAllWindows()[0]?.webContents.send(channel, payload);
+const queue = new Queue(runQueueItem, (state) => {
+  try {
+    writeQueueFile(QUEUE_FILE, state);
+  } catch (err) {
+    appLog(`queue not saved: ${(err as Error).message}`);
+  }
+  send('queue:changed', state);
+});
 
 // One app instance: two windows running jobs at once fight over VRAM (seen on 2026-12-01). A second launch
 // focuses the open window instead. Smoke tests run beside the user's app, so they get their own profile and lock.
@@ -64,9 +81,24 @@ app.on('web-contents-created', (_event, contents) => {
 });
 
 app.on('window-all-closed', () => app.quit());
-app.on('will-quit', () => runningJob?.abort()); // never leave whisper.cpp running on the GPU
+app.on('will-quit', () => queue.quit()); // never leave whisper.cpp running on the GPU
 
-void app.whenReady().then(() => {
+void app.whenReady().then(async () => {
+  mkdirSync(STATE, { recursive: true });
+  const loaded = await loadSettings(SETTINGS_FILE, await tokenCounter().catch(() => () => 0));
+  settings = loaded.settings;
+  for (const problem of loaded.problems) appLog(`settings: ${problem} (default used)`);
+  nativeTheme.themeSource = settings.theme;
+  // The queue comes back after a restart or crash (smoke tests start empty unless given a --state-dir).
+  if (existsSync(QUEUE_FILE)) {
+    try {
+      const dropped = queue.restore(JSON.parse(readFileSync(QUEUE_FILE, 'utf8')));
+      if (dropped.length) appLog(`queue: dropped ${dropped.length} unreadable item(s): ${JSON.stringify(dropped)}`);
+    } catch (err) {
+      appLog(`queue: could not read ${QUEUE_FILE}: ${(err as Error).message}`);
+    }
+  }
+
   protocol.handle('app', (request) => {
     const file = resolveAppFile(RENDERER_ROOT, request.url);
     return file ? net.fetch(pathToFileURL(file).toString()) : new Response('Not found', { status: 404 });
@@ -107,51 +139,81 @@ void app.whenReady().then(() => {
     };
   });
 
-  ipcMain.handle('file:choose', async (event) => {
+  ipcMain.handle('files:choose', async (event) => {
     assertTrustedSender(event);
     const win = BrowserWindow.fromWebContents(event.sender);
-    const options = { properties: ['openFile' as const], filters: [{ name: 'Audio and video', extensions: MEDIA_EXTENSIONS }] };
+    const options = { properties: ['openFile' as const, 'multiSelections' as const], filters: [{ name: 'Audio and video', extensions: MEDIA_EXTENSIONS }] };
+    const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    return picked.canceled ? [] : picked.filePaths;
+  });
+
+  ipcMain.handle('folder:choose', async (event) => {
+    assertTrustedSender(event);
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const options = { properties: ['openDirectory' as const, 'createDirectory' as const] };
     const picked = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
     return picked.canceled ? null : (picked.filePaths[0] ?? null);
   });
 
-  ipcMain.handle('job:start', (event, file: unknown, model: unknown) => {
+  ipcMain.handle('settings:get', (event) => {
     assertTrustedSender(event);
-    let mediaPath: string;
-    let modelId: ReturnType<typeof validateModel>;
-    try {
-      mediaPath = validateMediaPath(file);
-      modelId = validateModel(model);
-      if (runningJob) throw new Error('A transcription is already running.');
-    } catch (err) {
-      appLog(`job rejected: ${JSON.stringify(file)} ${String(model)}: ${(err as Error).message}`);
-      throw err;
-    }
-    appLog(`job started: ${mediaPath} (${modelId})`);
-    const job = new AbortController();
-    runningJob = job;
-    const emit = (e: JobEvent) => {
-      if (!event.sender.isDestroyed()) event.sender.send('job:event', e);
-      if (e.type === 'error') {
-        jobOutcome = `failed: ${e.reason}`;
-        appLog(`job failed: ${mediaPath}: ${e.reason}`);
-      }
-      if (e.type === 'done') {
-        jobOutcome = 'done';
-        appLog(`job done: ${mediaPath} -> ${e.result.jobDir}`);
-        void rememberProject(STATE, e.result.jobId).catch(() => {});
-      }
-      if (e.type === 'done' || e.type === 'error') jobFinished.resolve();
-    };
-    transcribe(mediaPath, modelId, tools, emit, job.signal)
-      .then((result) => emit({ type: 'done', result }))
-      .catch((err: unknown) => emit({ type: 'error', reason: err instanceof Error ? err.message : String(err) }))
-      .finally(() => (runningJob = null));
+    return settings;
   });
 
-  ipcMain.handle('job:cancel', (event) => {
+  ipcMain.handle('settings:save', async (event, value: unknown) => {
     assertTrustedSender(event);
-    runningJob?.abort();
+    const count = await tokenCounter().catch((err: Error) => (): number => {
+      throw err;
+    });
+    const next = validateSettings(value, count).settings;
+    await saveSettings(SETTINGS_FILE, next);
+    settings = next;
+    nativeTheme.themeSource = settings.theme;
+    appLog(`settings saved: ${JSON.stringify({ ...settings, vocabulary: `${settings.vocabulary.length} chars` })}`);
+    return settings;
+  });
+
+  ipcMain.handle('settings:count', async (event, vocabulary: unknown) => {
+    assertTrustedSender(event);
+    if (typeof vocabulary !== 'string' || vocabulary.length > 5000) throw new Error('The vocabulary must be text under 5,000 characters.');
+    const prompt = promptText(vocabulary);
+    return prompt ? (await tokenCounter())(prompt) : 0;
+  });
+
+  ipcMain.handle('queue:add', (event, files: unknown) => {
+    assertTrustedSender(event);
+    if (!Array.isArray(files) || files.length > 1000) throw new Error('Expected a list of up to 1,000 files.');
+    const accepted: string[] = [];
+    const refused: string[] = [];
+    for (const file of files) {
+      try {
+        accepted.push(validateMediaPath(file));
+      } catch (err) {
+        refused.push(`${typeof file === 'string' ? path.basename(file) : String(file)}: ${(err as Error).message}`);
+      }
+    }
+    if (refused.length) appLog(`queue: refused ${JSON.stringify(refused)}`);
+    if (accepted.length) queue.add(accepted, settings.model);
+    return refused;
+  });
+
+  ipcMain.handle('queue:cancel', (event, id: unknown) => (assertTrustedSender(event), queue.cancel(id)));
+  ipcMain.handle('queue:retry', (event, id: unknown) => (assertTrustedSender(event), queue.retry(id)));
+  ipcMain.handle('queue:remove', (event, id: unknown) => (assertTrustedSender(event), queue.remove(id)));
+  ipcMain.handle('queue:resume', (event) => (assertTrustedSender(event), queue.resume()));
+  ipcMain.handle('queue:get', (event) => (assertTrustedSender(event), queue.state));
+
+  ipcMain.handle('history:list', (event) => {
+    assertTrustedSender(event);
+    return listHistory(tools.jobsDir);
+  });
+
+  // To the Recycle Bin, not deleted: a transcript removed by mistake can be restored from there.
+  ipcMain.handle('history:remove', async (event, id: unknown) => {
+    assertTrustedSender(event);
+    const dir = path.join(tools.jobsDir, validateJobId(id));
+    await shell.trashItem(dir);
+    appLog(`project moved to the Recycle Bin: ${dir}`);
   });
 
   ipcMain.handle('project:open', async (event, id: unknown) => {
@@ -177,7 +239,7 @@ void app.whenReady().then(() => {
     const project = await openProject(tools.jobsDir, validateJobId(id));
     const base = path.basename(project.file, path.extname(project.file));
     const options = {
-      defaultPath: path.join(path.dirname(project.file), `${base}.${format as string}`),
+      defaultPath: path.join(settings.exportFolder ?? path.dirname(project.file), `${base}.${format as string}`),
       filters: [{ name: (format as string).toUpperCase(), extensions: [format as string] }],
     };
     const win = BrowserWindow.fromWebContents(event.sender);
@@ -192,6 +254,45 @@ void app.whenReady().then(() => {
   const win = createWindow();
   if (smokeOut) void runSmokeTest(win, smokeOut);
 });
+
+/** Runs one queue item with the settings as they are when it starts. */
+async function runQueueItem(item: QueueItem, signal: AbortSignal): Promise<string> {
+  appLog(`job started: ${item.file} (${item.model})`);
+  const emit = (e: JobEvent) => send('job:event', e);
+  try {
+    const prompt = promptText(settings.vocabulary);
+    const job: JobOptions = {
+      model: item.model,
+      vad: settings.vad,
+      noiseReduction: settings.noiseReduction,
+      prompt: prompt ? { text: prompt, tokens: (await tokenCounter())(prompt) } : null,
+    };
+    const result = await transcribe(validateMediaPath(item.file), job, tools, emit, signal);
+    emit({ type: 'done', result });
+    appLog(`job done: ${item.file} -> ${result.jobDir}`);
+    jobOutcome = 'done';
+    return result.jobId;
+  } catch (err) {
+    const reason = signal.aborted ? 'Cancelled.' : err instanceof Error ? err.message : String(err);
+    if (!signal.aborted) emit({ type: 'error', reason });
+    appLog(`job ${signal.aborted ? 'cancelled' : 'failed'}: ${item.file}: ${reason}`);
+    jobOutcome = `failed: ${reason}`;
+    throw err;
+  } finally {
+    jobFinished.resolve();
+  }
+}
+
+/** Exact whisper.cpp token counts, from the token table of an installed model (large-v3 and turbo share it). */
+async function tokenCounter(): Promise<(prompt: string) => number> {
+  if (!vocab) {
+    const file = Object.values(MODEL_FILES).map((f) => path.join(tools.modelsDir, f)).find((f) => existsSync(f));
+    if (!file) throw new Error('No speech model is installed yet. Run "npm run setup -- models".');
+    vocab = await loadVocab(file);
+  }
+  const table = vocab;
+  return (prompt) => countTokens(prompt, table);
+}
 
 function assertTrustedSender(event: IpcMainInvokeEvent): void {
   if (!isTrustedUrl(event.senderFrame?.url ?? '')) throw new Error('Rejected IPC call from an untrusted sender');
@@ -239,11 +340,11 @@ async function runSmokeTest(win: BrowserWindow, out: string): Promise<void> {
   if (smokeFile) {
     clearTimeout(timeout);
     timeout = failAfter(60 * 60_000, 'the transcription did not finish within 60 min');
-    await win.webContents.executeJavaScript(`window.api.transcribe(${JSON.stringify(smokeFile)}, 'large-v3')`)
-      .catch((err: unknown) => {
-        jobOutcome = `rejected: ${err instanceof Error ? err.message : String(err)}`;
-        jobFinished.resolve();
-      });
+    const refused: string[] = await win.webContents.executeJavaScript(`window.api.addToQueue([${JSON.stringify(smokeFile)}])`);
+    if (refused.length) {
+      jobOutcome = `rejected: ${refused.join('; ')}`;
+      jobFinished.resolve();
+    }
     await jobFinished.promise;
     await new Promise((resolve) => setTimeout(resolve, 1000)); // let the result render
     console.log(`smoke: job ${jobOutcome}`);
@@ -258,6 +359,42 @@ async function runSmokeTest(win: BrowserWindow, out: string): Promise<void> {
     })()`);
     await new Promise((resolve) => setTimeout(resolve, 2500));
   }
+  // --smoke-ui: drive the dialogs from the keyboard: shortcuts (F1), settings (Ctrl+,) with a live token count from
+  // the real tokenizer and a switch to the dark theme, then history (Ctrl+H). With --smoke-file, it also removes
+  // that run's transcript from the history, which moves the temp job folder to the Recycle Bin.
+  if (process.argv.includes('--smoke-ui')) {
+    const ui: string = await win.webContents.executeJavaScript(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const key = (key, ctrlKey = false) => document.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey, bubbles: true }));
+      const open = () => document.querySelector('dialog[open]');
+      const out = {};
+      key('F1'); await wait(300);
+      out.shortcutRows = open()?.querySelectorAll('tr').length ?? 0;
+      open()?.close(); await wait(200);
+      key(',', true); await wait(500);
+      const vocabulary = open()?.querySelector('#vocabulary');
+      // 2 s: Chromium throttles timers of a window behind others to about 1 s, and the count waits 300 ms after typing
+      vocabulary.value = 'Siobhan, Kubernetes, PostgreSQL'; vocabulary.dispatchEvent(new Event('input')); await wait(2000);
+      out.tokenCount = open()?.textContent.match(/\\d+ \\/ 223 tokens/)?.[0] ?? null;
+      [...open().querySelectorAll('label')].find((l) => l.textContent.trim() === 'dark')?.querySelector('input')?.click();
+      open().querySelector('button[type=submit]').click(); await wait(800);
+      out.dialogClosedAfterSave = !open();
+      out.darkTheme = matchMedia('(prefers-color-scheme: dark)').matches;
+      out.background = getComputedStyle(document.querySelector('app-root > div')).backgroundColor;
+      key('h', true); await wait(800);
+      out.historyRows = open()?.querySelectorAll('li').length ?? -1;
+      if (out.historyRows > 0) {
+        // the smoke job (this run's own temp folder) goes to the Recycle Bin; confirm() is answered yes
+        window.confirm = () => true;
+        [...open().querySelectorAll('button')].find((b) => b.textContent.trim() === 'Remove…').click(); await wait(1500);
+        out.historyRowsAfterRemove = open()?.querySelectorAll('li').length ?? -1;
+        out.editorAfterRemove = !!document.querySelector('app-editor');
+      }
+      open()?.close();
+      return JSON.stringify(out);
+    })()`);
+    console.log(`smoke: ui ${ui}`);
+  }
   // What the page actually shows: a screenshot of a covered or locked-screen window can be a stale frame.
   const page: string = await win.webContents.executeJavaScript(`JSON.stringify({
     editor: !!document.querySelector('app-editor'),
@@ -267,6 +404,7 @@ async function runSmokeTest(win: BrowserWindow, out: string): Promise<void> {
     counts: [...document.querySelectorAll('[role="toolbar"] span.tabular-nums')].map((s) => s.textContent.trim()).filter(Boolean),
     media: (() => { const m = document.querySelector('video, audio'); return m && { tag: m.tagName, readyState: m.readyState, duration: Math.round(m.duration || 0), error: m.error?.code ?? null, at: Math.round(m.currentTime * 10) / 10, playing: !m.paused }; })(),
     activeLine: document.querySelector('.seg-active')?.id ?? null,
+    queue: [...document.querySelectorAll('[aria-label="Queue"] li')].map((li) => li.dataset.status),
   })`);
   console.log(`smoke: page ${page}`);
   await mkdir(path.dirname(path.resolve(out)), { recursive: true });

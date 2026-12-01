@@ -12,6 +12,12 @@ describe('extractArgs', () => {
     expect(value('-c:a')).toBe('pcm_s16le');
   });
 
+  it('adds the noise filter only when asked', () => {
+    expect(args).not.toContain('-af');
+    const denoised = extractArgs('D:\\a.mp4', 'C:\\jobs\\1\\audio.wav', true);
+    expect(denoised[denoised.indexOf('-af') + 1]).toBe('afftdn=tn=1');
+  });
+
   it('passes paths as plain files, never as other protocols', () => {
     expect(value('-i')).toBe('file:D:\\Vidéos\\my talk.mp4');
     expect(args.at(-1)).toBe('file:C:\\jobs\\1\\audio.wav');

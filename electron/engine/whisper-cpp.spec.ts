@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_SETTINGS } from '../../shared/api';
 import { buildArgs, GpuPolicy, parseLogLine, parseSegmentLine, parseTranscript, responseFile } from './whisper-cpp';
 
 const req = {
@@ -7,6 +8,8 @@ const req = {
   vadModel: 'C:\\models\\ggml-silero-v6.2.0.bin',
   workDir: 'C:\\jobs\\1',
   language: 'en' as const,
+  vad: DEFAULT_SETTINGS.vad,
+  prompt: null,
 };
 
 describe('buildArgs', () => {
@@ -32,6 +35,21 @@ describe('buildArgs', () => {
   it('never disables temperature fallback or the GPU', () => {
     expect(args).not.toContain('-nf');
     expect(args).not.toContain('-ng');
+  });
+
+  it('passes the VAD settings', () => {
+    const vad = buildArgs({ ...req, vad: { threshold: 0.25, minSpeechMs: 50, minSilenceMs: 800, speechPadMs: 300 } }, 'out');
+    const v = (flag: string) => vad[vad.indexOf(flag) + 1];
+    expect([v('-vt'), v('-vspd'), v('-vsd'), v('-vp'), v('-vo')]).toEqual(['0.25', '50', '800', '300', '0.1']);
+  });
+
+  it('carries a vocabulary prompt into every window with room for it and no previous text (-mc = tokens + 1)', () => {
+    const withPrompt = buildArgs({ ...req, prompt: { text: ' Siobhan, Kubernetes', tokens: 7 } }, 'out');
+    const v = (flag: string) => withPrompt[withPrompt.indexOf(flag) + 1];
+    expect(v('--prompt')).toBe(' Siobhan, Kubernetes');
+    expect(withPrompt).toContain('--carry-initial-prompt');
+    expect(v('-mc')).toBe('8');
+    expect(args).not.toContain('--prompt');
   });
 });
 
