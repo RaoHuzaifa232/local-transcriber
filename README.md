@@ -8,12 +8,12 @@ Priorities, in order: accuracy, reliability, GPU speed, clean UI.
 
 ## Status
 
-**Phase 1, GPU proof: built and measured, awaiting review** on branch `phase-1-gpu-proof`.
+**Phase 2, editor and exports: built and tested, awaiting review** on branch `phase-2-editor`.
 
-- The app transcribes one file at a time on the GPU and shows the text, the GPU and its video memory use.
-- Measured on a 116-minute call with large-v3: 5.9 minutes (19.8x real time), 4.3 GB of VRAM added, no repetition loops.
+- The app transcribes one file at a time on the GPU: a 116-minute call takes 5.9 minutes with large-v3 (19.8x real time), with no repetition loops.
+- The transcript opens in an editor synced to the video. You can review low-confidence words and flagged lines, edit, find and replace, undo, and export to TXT, SRT, VTT or DOCX.
 
-Editing, export, the batch queue and the installer come in Phases 2–4. The phase plan is in [CLAUDE.md](CLAUDE.md).
+The batch queue, history, settings and the installer come in Phases 3–4. The phase plan is in [CLAUDE.md](CLAUDE.md).
 
 ## Requirements
 
@@ -77,13 +77,28 @@ This builds the UI and the main process in development mode, then opens the app.
 
 The right panel shows the GPU that whisper.cpp reports, video memory (in use, before the job, peak) and, at the end, the measured timings.
 
+When a job finishes, its transcript opens in the editor. The last transcript reopens when the app starts again, including after a crash.
+
+| To do this | Do this |
+|---|---|
+| Play a line | Click its time. The playing line is highlighted; untick **Follow playback** to stop the list scrolling with it. |
+| Edit a line | Double-click it, or select it and press Enter. **Enter** saves, **Esc** cancels. Leave it empty to remove the line from exports. |
+| Review doubtful words | They are highlighted. Use **‹ ›** next to "low-confidence", or **F8** / **Shift+F8**. |
+| Review flagged lines | Repeated lines, wording Whisper invents during silence, mostly low-confidence lines and phrases looping inside a line. Use **‹ ›** next to "flags", or **F9** / **Shift+F9**. **Dismiss** a flag once checked. Flags never change text. |
+| Find and replace | **Ctrl+F**, then Enter / Shift+Enter for the next or previous match. **Replace all** is one undo step. |
+| Undo or redo | **Ctrl+Z**, **Ctrl+Y** (or the buttons) |
+| Export | **TXT**, **SRT**, **VTT** or **DOCX**. Your edits are included. |
+
+Every change is saved at once, and text you are still typing is saved after a one-second pause. The engine's raw output is never modified: edits live in their own file. If a video format cannot play, the player uses the audio the app extracted.
+
 Where the app keeps its data (`%LOCALAPPDATA%\local-transcriber`):
 
 | Path | Contents |
 |---|---|
 | `models\` | Downloaded models |
-| `jobs\<time>\` | `audio.wav` (16 kHz mono), `whisper-args.txt`, `whisper.log`, `whisper.json` (raw engine output) and `result.json` (segments, word confidence, measurements) |
-| `app.log` | Every job's start, rejection and outcome, with the reason |
+| `jobs\<time>\` | `audio.wav` (16 kHz mono), `whisper-args.txt`, `whisper.log`, `whisper.json` (raw engine output, never modified), `result.json` (measurements) and `edits.json` (your edits and dismissed flags) |
+| `app.log` | Every job's start, rejection and outcome, and every export, with the reason |
+| `last-project.txt` | The transcript to reopen on start |
 
 If other programs hold too much video memory, a job will not start, and the app says how much is free and how much the model needs. Windows would otherwise move GPU memory into system RAM and slow the job down several times.
 
@@ -96,7 +111,9 @@ npm run smoke
 
 - `npm test` runs the Angular UI tests, then the main-process and script tests (Vitest).
 - `npm run smoke` makes a production build and opens the app. It checks that the UI has no Node access and can reach the preload API, saves a screenshot to `tmp/smoke.png`, then exits with code 0 on success.
-- `npx electron . --smoke=tmp/out.png --smoke-file=<media>` also starts a transcription from inside the page and screenshots the result. It needs a build first (`npm run build`).
+- Smoke runs use their own data folder in `%TEMP%\local-transcriber-smoke`, so they never touch your history. They print what the page really shows (editor, line count, toolbar counts, media state), because a screenshot of a covered window can be stale. All of these need a build first (`npm run build`):
+  - `npx electron . --smoke=tmp/out.png --smoke-file=<media>` starts a transcription from inside the page and checks that the editor opens.
+  - `--state-dir=<folder>` opens a prepared copy of a project. `--smoke-seek=<line>` clicks that line, with the player muted, to check click-to-play seeking.
 - `npm run bench -- <media> [--model large-v3|large-v3-turbo] [--hide-gpu]` runs the app's engine from the command line and prints the measurements and the CUDA lines from the log. `--hide-gpu` must make the job fail, never fall back to the CPU. `npm run bench -- --cpu-check <job folder> --seconds 60` compares GPU and CPU text on the same clip.
 - `npm run review` checks staged files for large files, secrets and personal data before a commit.
 
