@@ -11,13 +11,15 @@
     "build:dev": "ng build --configuration development && tsc -p electron",
     "start": "npm run build:dev && electron .",
     "watch": "ng build --watch --configuration development",
-    "test": "ng test --watch=false && vitest run electron scripts",
+    "test": "ng test --watch=false && vitest run electron scripts shared --exclude \"dist-electron/**\"",
     "smoke": "npm run build && electron . --smoke=tmp/smoke.png",
     "setup": "node scripts/setup.mjs",
     "review": "node scripts/review-staged.mjs",
     "bench": "node scripts/bench.mjs"
   },
-  "dependencies": {},
+  "dependencies": {
+    "docx": "9.16.2"
+  },
   "devDependencies": {
     "@angular/build": "22.3.0",
     "@angular/cli": "22.3.0",

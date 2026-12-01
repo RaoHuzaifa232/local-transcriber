@@ -139,7 +139,11 @@ interface JsonSegment {
   tokens?: JsonToken[];
 }
 
-/** Reads `-ojf` output. Words are tokens joined at leading spaces; a word's p is its weakest token. */
+/**
+ * Reads `-ojf` output. Words are tokens joined at leading spaces. A word's p is its weakest token that holds a
+ * letter or digit: punctuation tokens are often uncertain (measured: "you," scored 0.35 because of the comma)
+ * without the word being in doubt.
+ */
 export function parseTranscript(json: { transcription: JsonSegment[] }): Segment[] {
   return json.transcription.map((s) => ({
     start: s.offsets.from / 1000,
@@ -153,11 +157,12 @@ function toWords(tokens: JsonToken[]): Word[] {
   const words: Word[] = [];
   for (const t of tokens) {
     if (/^\[_[A-Z]+_?\d*\]$/.test(t.text)) continue; // special tokens: [_BEG_], [_TT_150], ...
+    const p = /[\p{L}\p{N}]/u.test(t.text) ? t.p : 1;
     const last = words.at(-1);
-    if (!last || /^\s/.test(t.text)) words.push({ text: t.text.trim(), p: t.p });
+    if (!last || /^\s/.test(t.text)) words.push({ text: t.text.trim(), p });
     else {
       last.text += t.text;
-      last.p = Math.min(last.p, t.p);
+      last.p = Math.min(last.p, p);
     }
   }
   return words.filter((w) => w.text !== '');

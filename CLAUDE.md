@@ -9,7 +9,7 @@ Priorities, in order: 1) accuracy, 2) reliability, 3) GPU speed, 4) clean UI.
 
 ## Current phase
 
-**Phase 1**: GPU proof (branch `phase-1-gpu-proof`). Built and measured on the user's 116-minute recording; waiting for the user's approval before merging. Phase 0 is merged into `main`.
+**Phase 2**: editor, confidence review and exports (branch `phase-2-editor`). Built and tested, including on the user's 116-minute recording; waiting for the user's approval before merging. Phases 0 and 1 are merged into `main`.
 
 | Phase | Branch | Scope |
 |---|---|---|
@@ -71,6 +71,14 @@ Electron main: validates every IPC call
 - **GPU vs CPU** (`bench --cpu-check`) gives identical text on the JFK clip and on the first 60 s of the user's recording, for both builds (0.00% WER). The open cuBLAS issues for compute capability 12.0 did not show up. Output is deterministic for a given input, but the same audio cut differently (a 10-minute clip vs the whole file) changes about 7% of words, because VAD segments it differently.
 - **Two app instances** started jobs on the same file within seconds, and each counted the other's VRAM as "other programs". The app now holds a single-instance lock; smoke tests use their own profile. A job that starts while a finished one is still releasing VRAM waits up to 10 s.
 - **Speaker separation:** whisper-cli's `--diarize` needs each speaker on a separate stereo channel. The user's recordings carry the same mix on both channels (L−R is −85.5 dB vs −23.4 dB of speech), so it cannot work. `--tinydiarize` needs a special small.en model. See "later" in the phase table.
+
+## Verified behaviour (Phase 2)
+
+- **The user's 116-minute project in the editor:** all 1,224 lines render, and opening plus rendering takes about 3 s. The 539 MB 2560×1600 H.264 MP4 plays through `media://` (readyState 4, duration 6,970 s). Clicking line 600 (3774.6 s) seeks there and plays, and the active-line highlight follows. The toolbar shows 274 low-confidence lines and 2 flags.
+- **Word confidence ignores punctuation tokens:** "you," no longer counts as low confidence because of its comma. Projects re-parse `whisper.json`, so this applies to older jobs too.
+- **Exports of that project:** TXT 75.6 KB, SRT 118.6 KB (1,224 cues), VTT 113.6 KB and DOCX 46 KB, each in milliseconds. .NET's `ZipFile` opens the DOCX and its `document.xml` parses with 1,226 paragraphs.
+- **Smoke screenshots:** Windows does not repaint a covered window or a locked screen, so `capturePage` can return a stale frame. The smoke test therefore reports the page's DOM state, which is the real check. It once showed "Reading the file 0%" while the DOM already held the finished editor.
+- **Autosave:** every committed change is saved at once, in order (one save in flight, the newest queued). Text being typed is saved after 1 s. Exports wait for pending saves.
 - **Downloads:** the Wi-Fi here stalls and drops. The large-v3 download was interrupted twice and resumed correctly, and its SHA-256 matched.
 - **Word confidence:** punctuation tokens can lower a word's confidence (`you,` p=0.35 came from the comma). Decide how to treat punctuation when building the Phase 2 highlighting.
 
@@ -103,7 +111,7 @@ Electron main: validates every IPC call
 - whisper.cpp silently continues on the CPU when GPU init fails. Require `using CUDA0 backend` in stderr, or fail the job.
 - whisper-cli on Windows receives argv in the ANSI code page. Use an ASCII-only job folder and a UTF-8 response file (`whisper-cli @args.txt`).
 - The vocabulary prompt is at most 224 tokens (223 with `--carry-initial-prompt`). Longer prompts silently keep only the last tokens, so enforce the limit in the UI.
-- Never silently rewrite, summarize or delete transcript text. Raw engine output is immutable, edits are stored separately, and review flags only mark text.
+- Never silently rewrite, summarize or delete transcript text. Raw engine output (`whisper.json`) is immutable, edits live in `edits.json` (validated, written via temp file + rename), and review flags only mark text. A damaged `edits.json` is reported, never discarded.
 - Noise reduction is optional and off by default.
 - Change defaults only after comparing settings with the WER harness.
 
@@ -116,7 +124,11 @@ Electron main: validates every IPC call
 | `electron/engine/` | `engine.ts`: the `TranscriptionEngine` interface. `whisper-cpp.ts`: argument builder, UTF-8 response file, log parser, `GpuPolicy` (no CPU fallback), JSON-to-words parser |
 | `electron/transcribe.ts` | One job end to end: input checks, ASCII job folder, probe, extract, free-VRAM check, engine, `result.json` |
 | `electron/ffmpeg.ts`, `electron/gpu.ts` | FFmpeg probe and extraction; nvidia-smi VRAM sampling |
-| `shared/api.ts` | The `window.api` contract and job events. The UI reaches the main process only through it. |
+| `electron/project.ts` | Open a project (re-parses `whisper.json`), validate and atomically save edits, last-project marker |
+| `electron/exports.ts`, `electron/media.ts` | TXT/SRT/VTT/DOCX (docx 9.16.2); `media://local/<id>/source\|audio` with Range support |
+| `shared/api.ts` | The `window.api` contract, job events, `Project` and `Edits`. The UI reaches the main process only through it. |
+| `shared/review.ts` | Review flags (repeated, invented, low confidence, looping phrase) and the low-confidence threshold |
+| `src/app/editor.*`, `src/app/transcript.ts` | The editor component, and its pure helpers (search/replace, undo history, active line, low-confidence list) |
 | `scripts/setup.mjs` | Pinned FFmpeg, models (resumable, SHA-256) and the whisper.cpp CUDA build |
 | `scripts/bench.mjs`, `scripts/wer.mjs` | Command-line measurements with the app's engine; word error rate |
 | `scripts/review-staged.mjs` | Pre-commit review of staged files |
@@ -138,6 +150,7 @@ Conventions:
 | `npm run build` | Production build: `dist/` (UI) and `dist-electron/` (main and preload) |
 | `npm test` | `ng test` (Vitest, jsdom), then Vitest for `electron/` and `scripts/` |
 | `npm run smoke` | Production build, launch, check renderer isolation and the preload API, screenshot to `tmp/smoke.png` |
-| `npx electron . --smoke=<png> --smoke-file=<media>` | Same, plus a real transcription started from inside the page |
+| `npx electron . --smoke=<png> --smoke-file=<media>` | Same, plus a real transcription started from inside the page; prints the page's DOM state |
+| `npx electron . --smoke=<png> --state-dir=<folder> [--smoke-seek=<line>]` | Opens a prepared copy of a project (`<folder>\jobs\<id>` and `last-project.txt`); optionally clicks a line, muted, to test seeking |
 | `npm run bench -- <media> [--model] [--hide-gpu]` | Engine measurements from the command line; `--cpu-check <job> --seconds N` compares GPU and CPU text |
 | `npm run review` | Check staged files before committing |

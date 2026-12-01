@@ -50,8 +50,33 @@ export interface TranscriptResult {
   transcribeSec: number;
   /** transcribeSec / durationSec; below 1 means faster than real time. */
   realTimeFactor: number;
+  /** Job folder name under %LOCALAPPDATA%\local-transcriber\jobs; also the project id. */
+  jobId: string;
   jobDir: string;
 }
+
+/**
+ * The user's changes, kept apart from the engine's raw output (which is never modified).
+ * text[i] replaces segment i's text; an empty string removes the line from exports.
+ */
+export interface Edits {
+  text: Record<number, string>;
+  /** Segments whose review flags the user has checked and dismissed. */
+  dismissed: number[];
+}
+
+/** A finished transcription opened for review: raw segments plus the user's edits. */
+export interface Project {
+  id: string;
+  file: string;
+  model: ModelId;
+  durationSec: number;
+  hasVideo: boolean;
+  segments: Segment[];
+  edits: Edits;
+}
+
+export type ExportFormat = 'txt' | 'srt' | 'vtt' | 'docx';
 
 export type JobEvent =
   | { type: 'stage'; stage: 'probing' | 'extracting' | 'loading' | 'transcribing' }
@@ -72,4 +97,10 @@ export interface Api {
   cancel(): Promise<void>;
   /** Returns a function that removes the listener. */
   onJobEvent(listener: (event: JobEvent) => void): () => void;
+  openProject(id: string): Promise<Project>;
+  /** The project opened last, for reopening after a restart or crash. */
+  lastProject(): Promise<string | null>;
+  saveEdits(id: string, edits: Edits): Promise<void>;
+  /** Asks where to save, then writes the transcript with the user's edits. Returns the path, or null if cancelled. */
+  exportProject(id: string, format: ExportFormat): Promise<string | null>;
 }

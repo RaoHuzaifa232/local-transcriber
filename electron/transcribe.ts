@@ -139,7 +139,7 @@ export async function transcribe(file: string, model: ModelId, tools: Tools, emi
     const result: TranscriptResult = {
       file, model, durationSec: media.durationSec, segments: r.segments, gpu: r.gpu, vram: { ...vram },
       engineBuffersMiB: r.buffersMiB, vramSpillMiB: estimateSpillMiB(vram, r.buffersMiB), extractSec, transcribeSec,
-      realTimeFactor: media.durationSec > 0 ? transcribeSec / media.durationSec : 0, jobDir,
+      realTimeFactor: media.durationSec > 0 ? transcribeSec / media.durationSec : 0, jobId: path.basename(jobDir), jobDir,
     };
     await writeFile(path.join(jobDir, 'result.json'), JSON.stringify({ ...result, timingsMs: r.timingsMs }, null, 2));
     return result;

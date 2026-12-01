@@ -1,9 +1,12 @@
 import { app, BrowserWindow, dialog, ipcMain, net, protocol, session, type IpcMainInvokeEvent } from 'electron';
-import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { AppInfo, JobEvent } from '../shared/api';
+import type { AppInfo, ExportFormat, JobEvent } from '../shared/api';
 import { WhisperCppEngine } from './engine/whisper-cpp';
+import { EXPORT_FORMATS, exportLines, renderExport } from './exports';
+import { serveFile } from './media';
+import { lastProject, openProject, rememberProject, saveEdits, validateJobId } from './project';
 import { APP_ORIGIN, isTrustedUrl, resolveAppFile } from './security';
 import { MEDIA_EXTENSIONS, transcribe, validateMediaPath, validateModel, type Tools } from './transcribe';
 
@@ -11,17 +14,19 @@ const RENDERER_ROOT = path.join(__dirname, '..', '..', 'dist', 'local-transcribe
 // ponytail: development layout (repo vendor/ folder); the Phase 4 installer moves these into resources/.
 const VENDOR = path.join(__dirname, '..', '..', 'vendor');
 const DATA = path.join(process.env['LOCALAPPDATA'] ?? app.getPath('appData'), 'local-transcriber');
+const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+const smokeOut = arg('smoke');
+const smokeFile = arg('smoke-file');
+// Jobs, app.log and the last-project marker. Smoke tests use their own folder so they never touch the user's
+// history; --state-dir lets a test open a prepared copy of a real project.
+const STATE = arg('state-dir') ?? (smokeOut ? path.join(app.getPath('temp'), 'local-transcriber-smoke') : DATA);
 const tools: Tools = {
   ffmpeg: path.join(VENDOR, 'ffmpeg', 'ffmpeg.exe'),
   ffprobe: path.join(VENDOR, 'ffmpeg', 'ffprobe.exe'),
   modelsDir: path.join(DATA, 'models'),
-  jobsDir: path.join(DATA, 'jobs'),
+  jobsDir: path.join(STATE, 'jobs'),
   engine: new WhisperCppEngine(path.join(VENDOR, 'whisper', 'native', 'whisper-cli.exe')),
 };
-
-const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
-const smokeOut = arg('smoke');
-const smokeFile = arg('smoke-file');
 const rendererReady = Promise.withResolvers<void>();
 const jobFinished = Promise.withResolvers<void>();
 let jobOutcome = 'not started';
@@ -38,13 +43,15 @@ app.on('second-instance', () => {
 });
 /** Local diagnostics only: job starts, rejections and outcomes, so failures shown in the UI can be traced later. */
 const appLog = (line: string) => {
-  void mkdir(DATA, { recursive: true })
-    .then(() => appendFile(path.join(DATA, 'app.log'), `${new Date().toISOString()} ${line}\n`))
+  void mkdir(STATE, { recursive: true })
+    .then(() => appendFile(path.join(STATE, 'app.log'), `${new Date().toISOString()} ${line}\n`))
     .catch(() => {});
 };
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'app', privileges: { standard: true, secure: true, supportFetchAPI: true } },
+  // media://local/<project id>/source|audio feeds the player; "stream" lets it seek with Range requests.
+  { scheme: 'media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
 ]);
 app.enableSandbox();
 
@@ -63,6 +70,22 @@ void app.whenReady().then(() => {
   protocol.handle('app', (request) => {
     const file = resolveAppFile(RENDERER_ROOT, request.url);
     return file ? net.fetch(pathToFileURL(file).toString()) : new Response('Not found', { status: 404 });
+  });
+
+  // Only files that belong to a finished job: its original media, or the 16 kHz audio extracted from it.
+  protocol.handle('media', async (request) => {
+    try {
+      const { host, pathname } = new URL(request.url);
+      const [, id, kind] = pathname.split('/');
+      if (host !== 'local' || (kind !== 'source' && kind !== 'audio')) throw new Error('unknown media URL');
+      const dir = path.join(tools.jobsDir, validateJobId(id));
+      const file = kind === 'audio'
+        ? path.join(dir, 'audio.wav')
+        : (JSON.parse(await readFile(path.join(dir, 'result.json'), 'utf8')) as { file: string }).file;
+      return await serveFile(file, request.headers.get('range'));
+    } catch {
+      return new Response('Not found', { status: 404 });
+    }
   });
 
   // The UI never uses the network. Model downloads run in this process through Node, not through this session.
@@ -116,6 +139,7 @@ void app.whenReady().then(() => {
       if (e.type === 'done') {
         jobOutcome = 'done';
         appLog(`job done: ${mediaPath} -> ${e.result.jobDir}`);
+        void rememberProject(STATE, e.result.jobId).catch(() => {});
       }
       if (e.type === 'done' || e.type === 'error') jobFinished.resolve();
     };
@@ -128,6 +152,41 @@ void app.whenReady().then(() => {
   ipcMain.handle('job:cancel', (event) => {
     assertTrustedSender(event);
     runningJob?.abort();
+  });
+
+  ipcMain.handle('project:open', async (event, id: unknown) => {
+    assertTrustedSender(event);
+    const project = await openProject(tools.jobsDir, validateJobId(id));
+    await rememberProject(STATE, project.id);
+    return project;
+  });
+
+  ipcMain.handle('project:last', (event) => {
+    assertTrustedSender(event);
+    return lastProject(STATE, tools.jobsDir);
+  });
+
+  ipcMain.handle('project:save', (event, id: unknown, edits: unknown) => {
+    assertTrustedSender(event);
+    return saveEdits(tools.jobsDir, validateJobId(id), edits);
+  });
+
+  ipcMain.handle('project:export', async (event, id: unknown, format: unknown) => {
+    assertTrustedSender(event);
+    if (!EXPORT_FORMATS.includes(format as ExportFormat)) throw new Error(`Unknown export format: ${String(format)}`);
+    const project = await openProject(tools.jobsDir, validateJobId(id));
+    const base = path.basename(project.file, path.extname(project.file));
+    const options = {
+      defaultPath: path.join(path.dirname(project.file), `${base}.${format as string}`),
+      filters: [{ name: (format as string).toUpperCase(), extensions: [format as string] }],
+    };
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const target = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
+    if (target.canceled || !target.filePath) return null;
+    const subtitle = `Transcribed on this computer with whisper.cpp (${project.model}). Your edits are included.`;
+    await writeFile(target.filePath, await renderExport(format as ExportFormat, path.basename(project.file), subtitle, exportLines(project.segments, project.edits)));
+    appLog(`export ${format as string}: ${project.id} -> ${target.filePath}`);
+    return target.filePath;
   });
 
   const win = createWindow();
@@ -173,7 +232,7 @@ async function runSmokeTest(win: BrowserWindow, out: string): Promise<void> {
   }, ms);
   let timeout = failAfter(20_000, 'the UI did not call window.api within 20 s');
   await rendererReady.promise;
-  await new Promise((resolve) => setTimeout(resolve, 500)); // let Angular render the reply
+  await new Promise((resolve) => setTimeout(resolve, 1500)); // let Angular render, including a reopened project
   const isolation: string = await win.webContents.executeJavaScript(
     'JSON.stringify({ require: typeof require, process: typeof process, api: Object.keys(window.api) })',
   );
@@ -189,6 +248,27 @@ async function runSmokeTest(win: BrowserWindow, out: string): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 1000)); // let the result render
     console.log(`smoke: job ${jobOutcome}`);
   }
+  // --smoke-seek=<line>: click that line's timestamp (player muted) to prove click-to-play seeks in the media.
+  const seekLine = Number(arg('smoke-seek'));
+  if (Number.isInteger(seekLine)) {
+    await win.webContents.executeJavaScript(`(() => {
+      const media = document.querySelector('video, audio');
+      if (media) media.muted = true;
+      document.querySelector('#seg-${seekLine} button')?.click();
+    })()`);
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+  }
+  // What the page actually shows: a screenshot of a covered or locked-screen window can be a stale frame.
+  const page: string = await win.webContents.executeJavaScript(`JSON.stringify({
+    editor: !!document.querySelector('app-editor'),
+    lines: document.querySelectorAll('li[id^="seg-"]').length,
+    progress: document.querySelector('[aria-live="polite"] .font-medium')?.textContent?.trim() ?? null,
+    alert: document.querySelector('[role="alert"]')?.textContent?.replace(/\\s+/g, ' ').trim() ?? null,
+    counts: [...document.querySelectorAll('[role="toolbar"] span.tabular-nums')].map((s) => s.textContent.trim()).filter(Boolean),
+    media: (() => { const m = document.querySelector('video, audio'); return m && { tag: m.tagName, readyState: m.readyState, duration: Math.round(m.duration || 0), error: m.error?.code ?? null, at: Math.round(m.currentTime * 10) / 10, playing: !m.paused }; })(),
+    activeLine: document.querySelector('.seg-active')?.id ?? null,
+  })`);
+  console.log(`smoke: page ${page}`);
   await mkdir(path.dirname(path.resolve(out)), { recursive: true });
   await writeFile(out, (await win.webContents.capturePage()).toPNG());
   clearTimeout(timeout);

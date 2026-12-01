@@ -12,6 +12,10 @@ const api: Api = {
     ipcRenderer.on('job:event', handler);
     return () => ipcRenderer.off('job:event', handler);
   },
+  openProject: (id) => ipcRenderer.invoke('project:open', id),
+  lastProject: () => ipcRenderer.invoke('project:last'),
+  saveEdits: (id, edits) => ipcRenderer.invoke('project:save', id, edits),
+  exportProject: (id, format) => ipcRenderer.invoke('project:export', id, format),
 };
 
 contextBridge.exposeInMainWorld('api', api);
