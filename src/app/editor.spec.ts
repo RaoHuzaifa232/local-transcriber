@@ -17,11 +17,14 @@ const project = (): Project => ({
 describe('Editor', () => {
   let saved: Edits[];
   let exported: string[];
+  let copied: string[];
 
   beforeEach(async () => {
     saved = [];
     exported = [];
+    copied = [];
     (window as unknown as { api: unknown }).api = {
+      copyText: async (text: string) => void copied.push(text),
       saveEdits: async (_id: string, edits: Edits) => {
         saved.push(edits);
       },
@@ -55,6 +58,14 @@ describe('Editor', () => {
     expect(el.querySelector('#seg-1')?.textContent).toContain('Possibly invented');
     expect(el.textContent).toContain('1 low-confidence');
     expect(el.textContent).toContain('1 flags');
+  });
+
+  it('copies the whole transcript as plain text', async () => {
+    const { fixture, el } = await render();
+    button(el, 'Copy text').click();
+    await settle(fixture);
+    expect(copied).toEqual(['Hello Paul.\nThank you for watching!']);
+    expect(el.textContent).toContain('Copied 2 lines');
   });
 
   it('says so when the file had no speech, instead of showing an empty box', async () => {

@@ -36,11 +36,12 @@
     ],
     "extraResources": [
       { "from": "vendor/whisper/native", "to": "whisper", "filter": ["*.exe", "*.dll"] },
-      { "from": "vendor/ffmpeg", "to": "ffmpeg", "filter": ["ffmpeg.exe", "ffprobe.exe"] }
+      { "from": "vendor/ffmpeg", "to": "ffmpeg", "filter": ["ffmpeg.exe", "ffprobe.exe"] },
+      { "from": "build/icon.png", "to": "icon.png" }
     ],
     "win": {
       "target": [{ "target": "nsis", "arch": ["x64"] }],
-      "signAndEditExecutable": false
+      "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,

@@ -32,7 +32,8 @@
     <input type="checkbox" [checked]="follow()" (change)="follow.set(!follow())" /> Follow playback
   </label>
 
-  <span class="ml-auto text-zinc-500">Export</span>
+  <button type="button" class="btn ml-auto" (click)="copyAll()" title="Copy the whole transcript, with your edits, as plain text">Copy text</button>
+  <span class="text-zinc-500">Export</span>
   @for (f of formats; track f) {
     <button type="button" class="btn" (click)="exportAs(f)">{{ f.toUpperCase() }}</button>
   }

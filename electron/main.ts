@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, protocol, session, shell, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, net, protocol, session, shell, type IpcMainInvokeEvent } from 'electron';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -208,6 +208,12 @@ void app.whenReady().then(async () => {
   ipcMain.handle('queue:resume', (event) => (assertTrustedSender(event), queue.resume()));
   ipcMain.handle('queue:get', (event) => (assertTrustedSender(event), queue.state));
 
+  ipcMain.handle('clipboard:copy', (event, text: unknown) => {
+    assertTrustedSender(event);
+    if (typeof text !== 'string' || text.length > 20_000_000) throw new Error('Expected text under 20 million characters.');
+    clipboard.writeText(text);
+  });
+
   ipcMain.handle('history:list', (event) => {
     assertTrustedSender(event);
     return listHistory(tools.jobsDir);
@@ -312,6 +318,7 @@ function createWindow(): BrowserWindow {
     show: false,
     autoHideMenuBar: true,
     title: 'Local Transcriber',
+    icon: app.isPackaged ? path.join(process.resourcesPath, 'icon.png') : path.join(__dirname, '..', '..', 'build', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -363,6 +370,14 @@ async function runSmokeTest(win: BrowserWindow, out: string): Promise<void> {
       document.querySelector('#seg-${seekLine} button')?.click();
     })()`);
     await new Promise((resolve) => setTimeout(resolve, 2500));
+  }
+  // --smoke-copy: click "Copy text" in the editor and report what is on the system clipboard afterwards.
+  if (process.argv.includes('--smoke-copy')) {
+    clipboard.writeText('(clipboard before the test)');
+    await win.webContents.executeJavaScript(`[...document.querySelectorAll('app-editor button')].find((b) => b.textContent.trim() === 'Copy text')?.click()`);
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    const copied = await clipboard.readText();
+    console.log(`smoke: clipboard ${JSON.stringify({ chars: copied.length, start: copied.slice(0, 60) })}`);
   }
   // --smoke-ui: drive the dialogs from the keyboard: shortcuts (F1), settings (Ctrl+,) with a live token count from
   // the real tokenizer and a switch to the dark theme, then history (Ctrl+H). With --smoke-file, it also removes

@@ -91,6 +91,7 @@ Files join the **Queue** on the right and run one at a time. Each shows its prog
 | Review flagged lines | Repeated lines, wording Whisper invents during silence, mostly low-confidence lines and phrases looping inside a line. Use **‹ ›** next to "flags", or **F9** / **Shift+F9**. **Dismiss** a flag once checked. Flags never change text. |
 | Find and replace | **Ctrl+F**, then Enter / Shift+Enter for the next or previous match. **Replace all** is one undo step. |
 | Undo or redo | **Ctrl+Z**, **Ctrl+Y** (or the buttons) |
+| Copy | **Copy text** puts the whole transcript, with your edits, on the clipboard as plain text, one line per row. |
 | Export | **TXT**, **SRT**, **VTT** or **DOCX**. Your edits are included. |
 
 Every change is saved at once, and text you are still typing is saved after a one-second pause. The engine's raw output is never modified: edits live in their own file. If a video format cannot play, the player uses the audio the app extracted.
@@ -153,4 +154,5 @@ npm run package       # the installer: release\Local Transcriber Setup <version>
 - The package holds only the UI, the compiled main process and `docx`. whisper-cli with its CUDA DLLs and FFmpeg (about 780 MB) are copied next to it in `resources\`. The list of files is explicit, so nothing from `tmp\`, `vendor\` sources, your jobs or transcripts can get in; this was checked by listing the package.
 - **Models are not included.** The installed app uses `%LOCALAPPDATA%\local-transcriber\models`, where `npm run setup -- models` already put them. On a computer without them, copy the model files there.
 - The installed app and `npm start` share one data folder and one single-instance lock, so they cannot run jobs at the same time. Uninstalling does not touch `%LOCALAPPDATA%\local-transcriber` (models, jobs, settings).
-- The installer is not code-signed and uses Electron's default icon, so Windows SmartScreen will warn when you run it.
+- The installer is not code-signed, so Windows SmartScreen will warn when you run it.
+- The app icon is drawn from `build/icon.svg`. After changing it, run `npx electron scripts/make-icon.mjs` to redraw `build/icon.png` (window) and `build/icon.ico` (exe and installer).
