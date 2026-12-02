@@ -75,6 +75,8 @@ function unpunctuatedShare(segments) {
 async function runSetting(name, media, startSec, durSec, reference) {
   const cfg = SETTINGS[name];
   if (!cfg) throw new Error(`Unknown setting "${name}". Choose from: ${Object.keys(SETTINGS).join(', ')}`);
+  // an empty prompt would silently make this row identical to the baseline
+  if (cfg.text !== undefined && !promptText(cfg.text)) throw new Error(`The "${name}" setting needs text: pass --${name === 'neutral' ? 'neutral' : 'vocabulary'} "<text>".`);
   const dir = path.join(outDir, name);
   mkdirSync(dir, { recursive: true });
   const wav = path.join(dir, 'clip.wav');
@@ -124,6 +126,9 @@ if (opt['self-test']) {
   const jobDir = path.join(process.env.LOCALAPPDATA, 'local-transcriber', 'jobs', opt.job);
   const range = JSON.parse(readFileSync(path.resolve(opt.range), 'utf8'));
   const segments = parseTranscript(JSON.parse(readFileSync(path.join(jobDir, 'whisper.json'), 'utf8')));
+  if (range.segmentCount !== undefined && range.segmentCount !== segments.length) {
+    throw new Error(`This job has ${segments.length} lines, but the range was cut from a job with ${range.segmentCount}. Use the job the range was made for.`);
+  }
   const editsFile = path.join(jobDir, 'edits.json');
   const edits = existsSync(editsFile) ? JSON.parse(readFileSync(editsFile, 'utf8')) : { text: {}, dismissed: [] };
   const lines = [];
