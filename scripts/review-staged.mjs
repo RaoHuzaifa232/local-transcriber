@@ -18,7 +18,8 @@ for (const file of staged) {
   if (!blob.includes(0) && file !== 'scripts/review-staged.mjs') {
     blob.toString('utf8').split('\n').forEach((line, i) => {
       if (SECRET.test(line)) notes.push(`line ${i + 1}: looks like a secret`);
-      if (PERSONAL.test(line)) notes.push(`line ${i + 1}: personal data? ${line.trim().slice(0, 90)}`);
+      // npm's registry text in the lockfile quotes other people's addresses (maintainers in deprecation notices)
+      if (file !== 'package-lock.json' && PERSONAL.test(line)) notes.push(`line ${i + 1}: personal data? ${line.trim().slice(0, 90)}`);
     });
   }
   findings += notes.length;

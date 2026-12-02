@@ -1,5 +1,5 @@
 import { createWriteStream, existsSync, statSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { PROMPT_TOKEN_LIMIT, type JobEvent, type ModelId, type TranscriptResult, type VadSettings, type VramReading } from '../shared/api';
 import type { TranscriptionEngine } from './engine/engine';
@@ -92,17 +92,17 @@ export async function transcribe(file: string, job: JobOptions, tools: Tools, em
   const modelPath = path.join(tools.modelsDir, MODEL_FILES[model]);
   const vadPath = path.join(tools.modelsDir, VAD_MODEL_FILE);
   for (const f of [modelPath, vadPath]) {
-    if (!existsSync(f)) throw new Error(`Model file missing: ${f}. Run "npm run setup -- models".`);
+    if (!existsSync(f)) throw new Error(`Model file missing: ${f}. Run "npm run setup -- models" in the project folder, or copy the model files into that folder.`);
   }
   const jobDir = path.join(tools.jobsDir, new Date().toISOString().replace(/[:.]/g, '-'));
   for (const p of [jobDir, modelPath]) {
     if (!isAsciiPath(p)) throw new Error(`whisper.cpp needs a plain-ASCII path, but got: ${p}`);
   }
-  await mkdir(jobDir, { recursive: true });
 
   emit({ type: 'stage', stage: 'probing' });
   const media = await probe(tools.ffprobe, file, signal);
   if (media.audioStreams === 0) throw new Error('This file has no audio track.');
+  await mkdir(jobDir, { recursive: true }); // only for files that can be transcribed: no empty folders for unreadable ones
 
   const vram: VramReading = { usedMiB: 0, totalMiB: 0, baselineMiB: 0, peakMiB: 0 };
   let engineRunning = false;
@@ -157,6 +157,10 @@ export async function transcribe(file: string, job: JobOptions, tools: Tools, em
     // Segments live in whisper.json (the raw output, re-parsed on open), so result.json stays small for the history list.
     await writeFile(path.join(jobDir, 'result.json'), JSON.stringify({ ...result, segments: undefined, settings: job, timingsMs: r.timingsMs }, null, 2));
     return result;
+  } catch (err) {
+    // The extracted audio is large (about 223 MB for a 116-minute call) and can be made again; the log stays for diagnosis.
+    await rm(path.join(jobDir, 'audio.wav'), { force: true }).catch(() => {});
+    throw err;
   } finally {
     stopGpu();
     log.end();

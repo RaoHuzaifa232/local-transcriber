@@ -28,6 +28,7 @@ const api: Api = {
   lastProject: () => ipcRenderer.invoke('project:last'),
   saveEdits: (id, edits) => ipcRenderer.invoke('project:save', id, edits),
   exportProject: (id, format) => ipcRenderer.invoke('project:export', id, format),
+  copyText: (text) => ipcRenderer.invoke('clipboard:copy', text),
   history: () => ipcRenderer.invoke('history:list'),
   removeProject: (id) => ipcRenderer.invoke('history:remove', id),
 };

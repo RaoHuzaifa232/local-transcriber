@@ -284,7 +284,19 @@ export class Editor {
     this.status.set(`Replaced ${count} match${count === 1 ? '' : 'es'}. Undo restores them.`);
   }
 
-  // --- export ---
+  // --- copy and export ---
+
+  /** The transcript as plain text, one line per row and without the lines the user emptied. */
+  protected async copyAll(): Promise<void> {
+    this.commitEdit();
+    const lines = this.segments().map((_, i) => this.textOf(i).trim()).filter(Boolean);
+    try {
+      await api().copyText(lines.join('\n'));
+      this.status.set(`Copied ${lines.length} line${lines.length === 1 ? '' : 's'} to the clipboard.`);
+    } catch (err) {
+      this.status.set(`Could not copy: ${message(err)}`);
+    }
+  }
 
   protected async exportAs(format: ExportFormat): Promise<void> {
     this.commitEdit();

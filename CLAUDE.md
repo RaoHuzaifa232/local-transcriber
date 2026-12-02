@@ -9,7 +9,7 @@ Priorities, in order: 1) accuracy, 2) reliability, 3) GPU speed, 4) clean UI.
 
 ## Current phase
 
-**Phase 4** is next: WER harness against the user's corrected transcript (compare no prompt, a neutral punctuated prompt and a vocabulary prompt; VAD values; noise reduction), edge-case tests, Windows installer. Phases 0–3 are merged into `main` (Phase 3 approved on 2026-12-01).
+**Phases 0–4 are merged into `main`** (Phase 4 merged on 2026-12-02 at the user's request, before the accuracy comparison). **Still open:** the WER comparison of settings. `npm run compare` is built and self-tested, but the user has not yet supplied a corrected reference (no `edits.json` was ever saved; a text file via `--reference` also works). Suggested stretch: 92:02 to 95:55 of job `2026-11-30T22-48-27-294Z` (`tmp/reference-range-short.json`). Compare no prompt, a neutral punctuated prompt, the vocabulary prompt, two VAD variants and noise reduction. Defaults are unchanged until then, and a winner needs a full 116-minute loop test before it becomes a default. Also open: in-app model download (the installed app expects models in `%LOCALAPPDATA%\local-transcriber\models`), running the installer and uninstaller on this machine (never done), speaker labels (later).
 
 | Phase | Branch | Scope |
 |---|---|---|
@@ -102,6 +102,25 @@ Electron main: validates every IPC call
 - **Crash recovery:** killing the Electron main process during a transcription also ended whisper-cli, because libuv puts children in a job object that closes with the parent. The restarted app showed the file as interrupted. After a restart, waiting files wait for **Start**.
 - **Noise reduction:** `afftdn=tn=1` (options from the pinned build's `-h filter=afftdn`) runs, and a job with it finished on the GPU. Its effect on accuracy is not measured yet (Phase 4).
 - **Background timers:** Chromium throttles the timers of a window that is behind others to about 1 s, so the smoke test waits 2 s for the vocabulary count (300 ms debounce).
+
+## Verified behaviour (Phase 4)
+
+- **Edge cases** (`npm run edge`, all 10 pass on the RTX 5060):
+  - 30 s of silence and 30 s of pink noise produce no text.
+  - JFK mixed into noise still scores under 10% WER.
+  - A unicode path (`Vidéos 東京\réunion – 1.wav`) transcribes exactly.
+  - A video without audio, a zero-byte file, a corrupt file and a missing file each fail with a clear message and leave no job folder.
+  - JFK after 10 minutes of silence starts at the right time.
+  - Cancelling at probe, extract, load and transcribe leaves no ffmpeg or whisper-cli process and no `audio.wav` on disk.
+  - With the GPU hidden the job fails and never runs on the CPU.
+  - A transcript with no lines opens, says "No speech was found", and exports valid files (an SRT without cues is empty).
+- **Not reproduced: a real CUDA out-of-memory.** Windows pages GPU memory into system RAM instead of failing, so only the refusal check (free VRAM below the model's need) and the log parsing are tested.
+- **Disk:** failed and cancelled jobs used to keep their extracted `audio.wav` (223 MB for the 116-minute call). They now delete it and keep the log. Unreadable files no longer leave an empty job folder.
+- **Installer:** the asar has 120 entries (`dist`, `dist-electron`, `node_modules` for docx, `package.json`) and no specs, maps, vendor, jobs, audio or transcripts. A copy of `win-unpacked` run from a temp folder transcribed JFK on CUDA from its own `resources`.
+- **One lock:** Electron resolves `appData` through Windows, not the `APPDATA` variable. The packaged and development apps both set userData to `%APPDATA%\local-transcriber`, and a second launch of the other build exits while the first keeps running (tested on a throwaway profile with `--user-data`).
+- **electron-builder:** `electronDist` reuses the installed Electron instead of downloading it again. The exe is unsigned (no certificate) but carries the app icon, so `signAndEditExecutable` stays at its default; skipping it was only needed while there was no icon to apply.
+- **Icon:** `build/icon.svg` is the source; `npx electron scripts/make-icon.mjs` draws each size onto a canvas in a hidden window. Things that failed: `await app.whenReady()` at the top level of an ESM main script deadlocks Electron, and `capturePage` of a hidden or off-screen window throws "display surface not available".
+- **Electron 45 `clipboard.readText()` is async.** Copy goes through the main process (`clipboard:copy`) because the renderer has no clipboard permission.
 - **PowerShell `Start-Process -ArgumentList` with an array** does not quote elements that contain spaces. A test once launched the app with `--state-dir=D:\Personal` because of this. Pass one string with explicit quotes.
 
 ## Rules
@@ -155,7 +174,10 @@ Electron main: validates every IPC call
 | `src/app/editor.*`, `src/app/transcript.ts` | The editor component, and its pure helpers (search/replace, undo history, active line, low-confidence list) |
 | `src/app/app.*`, `src/app/settings.*` | App shell (queue panel, history and shortcuts dialogs, drop area); the settings form with the live token count |
 | `scripts/setup.mjs` | Pinned FFmpeg, models (resumable, SHA-256) and the whisper.cpp CUDA build |
-| `scripts/bench.mjs`, `scripts/wer.mjs` | Command-line measurements with the app's engine; word error rate |
+| `scripts/bench.mjs`, `scripts/wer.mjs` | Command-line measurements with the app's engine; word error rate (substitutions, deletions, insertions; fillers dropped) |
+| `scripts/compare.mjs`, `scripts/edge-cases.mjs` | Settings comparison on one clip against a corrected reference; edge cases |
+| `build/` | `icon.svg` (source), `icon.png` and `icon.ico` (generated by `scripts/make-icon.mjs`) |
+| `release/` | electron-builder output (gitignored). `package.json` "build" has the explicit file list and `extraResources` |
 | `scripts/review-staged.mjs` | Pre-commit review of staged files |
 | `vendor/`, `dist/`, `dist-electron/`, `tmp/` | Generated, gitignored |
 | `%LOCALAPPDATA%\local-transcriber\` | `models\`, `jobs\<time>\` (audio, args, log, raw JSON, result with the settings used, edits), `settings.json`, `queue.json`, `last-project.txt` and `app.log` |
@@ -179,4 +201,7 @@ Conventions:
 | `npx electron . --smoke=<png> --state-dir=<folder> [--smoke-seek=<line>]` | Opens a prepared copy of a project (`<folder>\jobs\<id>` and `last-project.txt`) or a saved queue; optionally clicks a line, muted, to test seeking |
 | `npx electron . --smoke=<png> --smoke-ui` | Drives the shortcuts, settings (live token count, dark theme) and history dialogs from the keyboard |
 | `npm run bench -- <media> [--model] [--hide-gpu] [--vocabulary "<terms>"] [--denoise]` | Engine measurements from the command line, plus review-flag counts (loop check). Jobs go to `tmp/bench-jobs`, not the app's history. `--cpu-check <job> --seconds N` compares GPU and CPU text; `--check-tokens` compares the app's token counts with whisper.cpp's |
+| `npm run edge` | Edge cases through the real job code (needs a build, the GPU and no running whisper-cli) |
+| `npm run compare -- --job <id> --range <json> [--vocabulary ".."]` | Compare settings by WER on one stretch, scored against the user's corrected lines; `--self-test` |
+| `npm run package:dir`, `npm run package` | Unpacked app in `release/win-unpacked`; NSIS installer in `release/` |
 | `npm run review` | Check staged files before committing |

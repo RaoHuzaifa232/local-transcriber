@@ -186,6 +186,8 @@ export interface Api {
   saveEdits(id: string, edits: Edits): Promise<void>;
   /** Asks where to save, then writes the transcript with the user's edits. Returns the path, or null if cancelled. */
   exportProject(id: string, format: ExportFormat): Promise<string | null>;
+  /** Puts text on the clipboard (the renderer has no clipboard permission of its own). */
+  copyText(text: string): Promise<void>;
   /** Finished transcripts, newest first. */
   history(): Promise<HistoryEntry[]>;
   /** Moves a transcript's folder to the Recycle Bin. */
