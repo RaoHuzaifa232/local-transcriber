@@ -15,8 +15,9 @@ import { countTokens, loadVocab } from './tokenizer';
 import { MEDIA_EXTENSIONS, MODEL_FILES, transcribe, validateMediaPath, type JobOptions, type Tools } from './transcribe';
 
 const RENDERER_ROOT = path.join(__dirname, '..', '..', 'dist', 'local-transcriber', 'browser');
-// ponytail: development layout (repo vendor/ folder); the Phase 4 installer moves these into resources/.
-const VENDOR = path.join(__dirname, '..', '..', 'vendor');
+// Binaries: the repo's vendor/ folder in development; the installer copies them to resources/ (see "build" in package.json).
+const VENDOR = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..', '..', 'vendor');
+const WHISPER_CLI = app.isPackaged ? path.join(VENDOR, 'whisper', 'whisper-cli.exe') : path.join(VENDOR, 'whisper', 'native', 'whisper-cli.exe');
 const DATA = path.join(process.env['LOCALAPPDATA'] ?? app.getPath('appData'), 'local-transcriber');
 const arg = (name: string) => process.argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
 const smokeOut = arg('smoke');
@@ -30,7 +31,7 @@ const tools: Tools = {
   ffprobe: path.join(VENDOR, 'ffmpeg', 'ffprobe.exe'),
   modelsDir: path.join(DATA, 'models'),
   jobsDir: path.join(STATE, 'jobs'),
-  engine: new WhisperCppEngine(path.join(VENDOR, 'whisper', 'native', 'whisper-cli.exe')),
+  engine: new WhisperCppEngine(WHISPER_CLI),
 };
 const SETTINGS_FILE = path.join(STATE, 'settings.json');
 const QUEUE_FILE = path.join(STATE, 'queue.json');
@@ -50,8 +51,12 @@ const queue = new Queue(runQueueItem, (state) => {
 });
 
 // One app instance: two windows running jobs at once fight over VRAM (seen on 2026-12-01). A second launch
-// focuses the open window instead. Smoke tests run beside the user's app, so they get their own profile and lock.
-if (smokeOut) app.setPath('userData', path.join(app.getPath('temp'), `local-transcriber-smoke-${process.pid}`));
+// focuses the open window instead. The lock belongs to the userData folder, so the installed app and a development
+// run must share one folder, or they would run jobs at once. Smoke tests run beside the user's app and get their own.
+// (--user-data=<folder> is for testing the lock itself.)
+app.setPath('userData', arg('user-data') ?? (smokeOut
+  ? path.join(app.getPath('temp'), `local-transcriber-smoke-${process.pid}`)
+  : path.join(app.getPath('appData'), 'local-transcriber')));
 if (!app.requestSingleInstanceLock()) app.exit(0);
 app.on('second-instance', () => {
   const win = BrowserWindow.getAllWindows()[0];

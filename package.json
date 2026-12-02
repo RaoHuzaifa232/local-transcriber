@@ -15,7 +15,39 @@
     "smoke": "npm run build && electron . --smoke=tmp/smoke.png",
     "setup": "node scripts/setup.mjs",
     "review": "node scripts/review-staged.mjs",
-    "bench": "node scripts/bench.mjs"
+    "bench": "node scripts/bench.mjs",
+    "compare": "node scripts/compare.mjs",
+    "edge": "node scripts/edge-cases.mjs",
+    "package:dir": "npm run build && electron-builder --win --dir",
+    "package": "npm run build && electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "local.transcriber",
+    "productName": "Local Transcriber",
+    "electronDist": "node_modules/electron/dist",
+    "npmRebuild": false,
+    "directories": { "output": "release" },
+    "files": [
+      "package.json",
+      "dist/**",
+      "dist-electron/**",
+      "!dist-electron/**/*.spec.*",
+      "!dist-electron/**/*.map"
+    ],
+    "extraResources": [
+      { "from": "vendor/whisper/native", "to": "whisper", "filter": ["*.exe", "*.dll"] },
+      { "from": "vendor/ffmpeg", "to": "ffmpeg", "filter": ["ffmpeg.exe", "ffprobe.exe"] }
+    ],
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "signAndEditExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": false
+    }
   },
   "dependencies": {
     "docx": "9.16.2"
@@ -31,6 +63,7 @@
     "@tailwindcss/postcss": "4.3.5",
     "@types/node": "24.19.4",
     "electron": "45.5.0",
+    "electron-builder": "26.18.0",
     "jsdom": "31.0.1",
     "postcss": "8.5.34",
     "prettier": "3.10.1",

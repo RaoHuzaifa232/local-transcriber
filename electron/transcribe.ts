@@ -92,7 +92,7 @@ export async function transcribe(file: string, job: JobOptions, tools: Tools, em
   const modelPath = path.join(tools.modelsDir, MODEL_FILES[model]);
   const vadPath = path.join(tools.modelsDir, VAD_MODEL_FILE);
   for (const f of [modelPath, vadPath]) {
-    if (!existsSync(f)) throw new Error(`Model file missing: ${f}. Run "npm run setup -- models".`);
+    if (!existsSync(f)) throw new Error(`Model file missing: ${f}. Run "npm run setup -- models" in the project folder, or copy the model files into that folder.`);
   }
   const jobDir = path.join(tools.jobsDir, new Date().toISOString().replace(/[:.]/g, '-'));
   for (const p of [jobDir, modelPath]) {
