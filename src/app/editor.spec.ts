@@ -57,6 +57,15 @@ describe('Editor', () => {
     expect(el.textContent).toContain('1 flags');
   });
 
+  it('says so when the file had no speech, instead of showing an empty box', async () => {
+    const fixture = TestBed.createComponent(Editor);
+    fixture.componentRef.setInput('project', { ...project(), segments: [] });
+    await settle(fixture);
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('[aria-label=Transcript]')?.textContent).toContain('No speech was found in this file');
+    expect(el.textContent).toContain('0 flags');
+  });
+
   it('edits a line, saves it, and undo restores the original', async () => {
     const { fixture, el } = await render();
     el.querySelector<HTMLElement>('#seg-0 p')!.dispatchEvent(new MouseEvent('dblclick'));
