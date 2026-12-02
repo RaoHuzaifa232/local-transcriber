@@ -1,7 +1,7 @@
 // Compares transcription settings on one stretch of a recording, scored against a transcript the user corrected.
 //
 //   node scripts/compare.mjs --job <job id> --range <range.json> [--settings a,b,c] [--vocabulary "<terms>"]
-//        [--neutral "<sentence>"] [--model large-v3|large-v3-turbo] [--allow-uncorrected]
+//        [--neutral "<sentence>"] [--model large-v3|large-v3-turbo] [--allow-uncorrected] [--reference <text file>]
 //   node scripts/compare.mjs --self-test      (the JFK clip against its known text: proves the harness works)
 //
 // The reference is the job's whisper.json for lines first..last of the range file ({startSec,endSec,firstLine,lastLine}),
@@ -30,6 +30,7 @@ const { extractArgs } = dist('electron/ffmpeg.js');
 const { values: opt } = parseArgs({
   options: {
     job: { type: 'string' },
+    reference: { type: 'string' },
     range: { type: 'string' },
     settings: { type: 'string', default: 'baseline,vocabulary,neutral,vad-whisper-default,vad-sensitive,denoise' },
     vocabulary: { type: 'string', default: '' },
@@ -137,7 +138,13 @@ if (opt['self-test']) {
     if (i in edits.text) edited++;
     lines.push(i in edits.text ? edits.text[i] : segments[i].text); // an emptied line is removed from the reference
   }
-  console.log(`Reference lines ${range.firstLine}-${range.lastLine}: ${edited} of ${lines.length} lines were edited by the user.`);
+  if (opt.reference) {
+    // A text file the user wrote or corrected, covering exactly startSec..endSec of the range file
+    lines.length = 0;
+    lines.push(readFileSync(path.resolve(opt.reference), 'utf8'));
+    edited = 1;
+    console.log(`Reference: ${opt.reference} (${words(lines[0]).length} words)`);
+  } else console.log(`Reference lines ${range.firstLine}-${range.lastLine}: ${edited} of ${lines.length} lines were edited by the user.`);
   if (!edited && !opt['allow-uncorrected']) {
     throw new Error('None of these lines were edited, so the reference would be the no-prompt output itself, which favours the baseline. Correct the range in the editor first (or pass --allow-uncorrected).');
   }
