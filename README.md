@@ -8,14 +8,14 @@ Priorities, in order: accuracy, reliability, GPU speed, clean UI.
 
 ## Status
 
-**Phase 3, queue, history and settings: built and tested, awaiting review** on branch `phase-3-queue`.
+**Phase 4, release: in progress** on branch `phase-4-release`. Phases 0–3 are merged into `main`. Done in Phase 4: edge-case tests, the Windows installer and the settings comparison harness. Still open: the accuracy comparison, which needs your corrected transcript.
 
 - Drop several files and they are transcribed one at a time on the GPU, with progress, cancel and retry. The queue survives a crash or restart. A 116-minute call takes about 6 minutes with large-v3 (about 20x real time), with no repetition loops.
 - Each transcript opens in an editor synced to the video. You can review low-confidence words and flagged lines, edit, find and replace, undo, and export to TXT, SRT, VTT or DOCX. Past transcripts are in **History**.
 - **Settings**: default model, a vocabulary of names and terms (with whisper.cpp's exact token count), voice detection, optional noise reduction, export folder, and light or dark theme.
 - Known: without a vocabulary, about two-thirds of the words in the 116-minute call came out in lowercase without punctuation. With a vocabulary of terms from the call, that dropped to 5%, with no loops, but the job took 27% longer. Phase 4 measures which settings are more accurate before any default changes.
 
-Accuracy measurement against your own corrected transcript (WER), edge-case tests and the installer come in Phase 4. The phase plan is in [CLAUDE.md](CLAUDE.md).
+The phase plan is in [CLAUDE.md](CLAUDE.md).
 
 ## Requirements
 
@@ -138,6 +138,19 @@ npm run smoke
   - `--hide-gpu` must make the job fail, never fall back to the CPU.
   - `npm run bench -- --cpu-check <job folder> --seconds 60` compares GPU and CPU text on the same clip.
   - `npm run bench -- --check-tokens` compares the app's prompt token counts with whisper.cpp's own count on sample texts. Run it after updating whisper.cpp.
+- `npm run edge` runs the edge cases through the app's real job code on the GPU: silence, noise, speech in noise, a unicode path, a video without audio, empty and corrupt files, cancel at every stage (no leftover processes or audio), the GPU hidden (no CPU fallback), and speech after 10 minutes of silence.
+- `npm run compare -- --job <job id> --range <range.json> --vocabulary "<terms>"` compares settings by word error rate on one stretch of a recording, scored against the lines you corrected in the editor. Every setting runs on the same clip. `npm run compare -- --self-test` checks the harness on the JFK clip.
 - `npm run review` checks staged files for large files, secrets and personal data before a commit.
 
-## Package (*planned, Phase 4*)
+## Package
+
+```powershell
+npm run package:dir   # the app unpacked in release\win-unpacked, for testing without installing
+npm run package       # the installer: release\Local Transcriber Setup <version>.exe (about 590 MB)
+```
+
+- Packaging uses electron-builder 26.18.0 with an NSIS installer for the current user (you choose the folder). Its first run downloads NSIS and 7-Zip build tools from GitHub into its cache; the app itself never uses the network except to download models.
+- The package holds only the UI, the compiled main process and `docx`. whisper-cli with its CUDA DLLs and FFmpeg (about 780 MB) are copied next to it in `resources\`. The list of files is explicit, so nothing from `tmp\`, `vendor\` sources, your jobs or transcripts can get in; this was checked by listing the package.
+- **Models are not included.** The installed app uses `%LOCALAPPDATA%\local-transcriber\models`, where `npm run setup -- models` already put them. On a computer without them, copy the model files there.
+- The installed app and `npm start` share one data folder and one single-instance lock, so they cannot run jobs at the same time. Uninstalling does not touch `%LOCALAPPDATA%\local-transcriber` (models, jobs, settings).
+- The installer is not code-signed and uses Electron's default icon, so Windows SmartScreen will warn when you run it.
