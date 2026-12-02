@@ -8,7 +8,7 @@ Priorities, in order: accuracy, reliability, GPU speed, clean UI.
 
 ## Status
 
-**Phase 4, release: in progress** on branch `phase-4-release`. Phases 0–3 are merged into `main`. Done in Phase 4: edge-case tests, the Windows installer and the settings comparison harness. Still open: the accuracy comparison, which needs your corrected transcript.
+**Phase 4, release: merged.** Edge-case tests, the Windows installer, copy text, the app icon and the settings comparison harness are done. Not done: the accuracy comparison of settings (it needs a corrected reference transcript from you), so no defaults have changed. The installer has been built but not yet run or uninstalled on this computer.
 
 - Drop several files and they are transcribed one at a time on the GPU, with progress, cancel and retry. The queue survives a crash or restart. A 116-minute call takes about 6 minutes with large-v3 (about 20x real time), with no repetition loops.
 - Each transcript opens in an editor synced to the video. You can review low-confidence words and flagged lines, edit, find and replace, undo, and export to TXT, SRT, VTT or DOCX. Past transcripts are in **History**.

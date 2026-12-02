@@ -9,7 +9,7 @@ Priorities, in order: 1) accuracy, 2) reliability, 3) GPU speed, 4) clean UI.
 
 ## Current phase
 
-**Phase 4** (branch `phase-4-release`) is in progress: WER harness against the user's corrected transcript (compare no prompt, a neutral punctuated prompt and a vocabulary prompt; VAD values; noise reduction), edge-case tests, Windows installer. Phases 0–3 are merged into `main` (Phase 3 approved on 2026-12-01).
+**Phases 0–4 are merged into `main`** (Phase 4 merged on 2026-12-02 at the user's request, before the accuracy comparison). **Still open:** the WER comparison of settings. `npm run compare` is built and self-tested, but the user has not yet supplied a corrected reference (no `edits.json` was ever saved; a text file via `--reference` also works). Suggested stretch: 92:02 to 95:55 of job `2026-11-30T22-48-27-294Z` (`tmp/reference-range-short.json`). Compare no prompt, a neutral punctuated prompt, the vocabulary prompt, two VAD variants and noise reduction. Defaults are unchanged until then, and a winner needs a full 116-minute loop test before it becomes a default. Also open: in-app model download (the installed app expects models in `%LOCALAPPDATA%\local-transcriber\models`), running the installer and uninstaller on this machine (never done), speaker labels (later).
 
 | Phase | Branch | Scope |
 |---|---|---|
@@ -103,7 +103,7 @@ Electron main: validates every IPC call
 - **Noise reduction:** `afftdn=tn=1` (options from the pinned build's `-h filter=afftdn`) runs, and a job with it finished on the GPU. Its effect on accuracy is not measured yet (Phase 4).
 - **Background timers:** Chromium throttles the timers of a window that is behind others to about 1 s, so the smoke test waits 2 s for the vocabulary count (300 ms debounce).
 
-## Verified behaviour (Phase 4, so far)
+## Verified behaviour (Phase 4)
 
 - **Edge cases** (`npm run edge`, all 10 pass on the RTX 5060):
   - 30 s of silence and 30 s of pink noise produce no text.
